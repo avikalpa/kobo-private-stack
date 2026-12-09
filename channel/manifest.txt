@@ -1,0 +1,9 @@
+format=1
+components=inkaway
+inkaway.version=4.7.0-cwng.1
+inkaway.url=https://raw.githubusercontent.com/avikalpa/kobo-private-stack/main/channel/inkaway-4.7.0-cwng.1.tar.gz
+inkaway.sha256=a80a0fce742418f45ac11d0acfcc8f664f7b5247cc8e0341a31fea84f796d509
+inkaway.size=3157089
+inkaway.dest=.adds/koreader/plugins
+inkaway.top=ink-away.koplugin
+inkaway.needs_koreader_stopped=1

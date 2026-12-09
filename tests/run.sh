@@ -1,0 +1,148 @@
+#!/bin/sh
+# Sandbox tests for the updater. Run under the shell the Kobo has:
+#   busybox ash tests/run.sh      (and plain sh)
+# No device, no network: manifests and archives are file:// URLs.
+set -u
+# the BUILDER runs on a computer (GNU tar, bash); the DEVICE scripts under test run in the shell you choose
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+pass=0; fail=0
+ok()   { pass=$((pass + 1)); echo "ok   $1"; }
+bad()  { fail=$((fail + 1)); echo "FAIL $1"; }
+check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+new_world() {   # fresh onboard, fresh channel
+    W="$T/w$1"; rm -rf "$W"
+    export KPS_ONBOARD="$W/onboard" KPS_HOME="$W/onboard/.adds/kobo-private-stack"
+    mkdir -p "$KPS_HOME" "$KPS_ONBOARD/.adds/koreader/plugins"
+    cp -r "$HERE/device/." "$KPS_HOME/"
+    CH="$W/channel"; mkdir -p "$CH"
+    printf 'SOURCE=file://%s/manifest.txt\nMIN_BATTERY=40\n' "$CH" > "$KPS_HOME/update.conf"
+    unset KPS_NOW KPS_BATTERY KPS_CHARGING KPS_KOREADER_RUNNING
+    export KPS_BATTERY=80 KPS_CHARGING=0 KPS_KOREADER_RUNNING=0
+    ST="$KPS_HOME/state"
+}
+plugin() {   # plugin VERSION  -> a fake plugin folder
+    rm -rf "$T/src"; mkdir -p "$T/src/ink-away.koplugin"
+    echo "version $1" > "$T/src/ink-away.koplugin/main.lua"
+}
+publish() {  # publish VERSION
+    plugin "$1"
+    bash "$HERE/build/make-channel.sh" --name inkaway --version "$1" --src "$T/src/ink-away.koplugin" \
+        --dest .adds/koreader/plugins --url-base "file://$CH" --out "$CH" --needs-koreader-stopped >/dev/null
+}
+upd() { sh "$HERE/device/update.sh" "$@"; }
+installed() { cat "$KPS_ONBOARD/.adds/koreader/plugins/ink-away.koplugin/main.lua" 2>/dev/null; }
+
+# 1 first run installs, second is a no-op
+new_world 1; publish 1.0
+KPS_NOW=1000000 upd
+check "first run installs the plugin" '[ "$(installed)" = "version 1.0" ]'
+check "state records the version" '[ "$(cat $ST/installed/inkaway)" = "1.0" ]'
+
+# 2 rate limit: a new version is not looked for until 24 h pass
+publish 1.1
+KPS_NOW=1003600 upd
+check "no check inside 24 h" '[ "$(installed)" = "version 1.0" ]'
+KPS_NOW=1090000 upd
+check "check after 24 h installs the new version" '[ "$(installed)" = "version 1.1" ]'
+check "the old version is kept for rollback" '[ "$(cat $ST/prev/inkaway/main.lua)" = "version 1.0" ]'
+
+# 3 checksum mismatch: nothing changes
+new_world 3; publish 1.0; KPS_NOW=1000000 upd
+publish 2.0; echo corrupt >> "$CH/inkaway-2.0.tar.gz"
+KPS_NOW=1100000 upd
+check "corrupted download is refused" '[ "$(installed)" = "version 1.0" ]'
+check "and logged" 'grep -q "checksum mismatch\|wrong size" "$ST/log.txt"'
+check "and no pending leftover" '[ ! -d "$ST/pending/inkaway" ]'
+
+# 3b a valid archive whose checksum is not the one the manifest names (size line removed,
+#    so the checksum is the only guard)
+new_world 13; publish 1.0; KPS_NOW=1000000 upd
+publish 2.0
+sed -i '/^inkaway.size=/d; s/^inkaway.sha256=.*/inkaway.sha256=0000000000000000000000000000000000000000000000000000000000000000/' "$CH/manifest.txt"
+KPS_NOW=1100000 upd
+check "an archive that does not match its checksum is refused" '[ "$(installed)" = "version 1.0" ] && grep -q "checksum mismatch" "$ST/log.txt"'
+
+# 4 an archive that escapes its folder is refused
+new_world 4; plugin 1.0
+mkdir -p "$T/evil/ink-away.koplugin" "$T/evil2"; echo x > "$T/evil2/outside"
+/usr/bin/tar -czf "$CH/inkaway-9.tar.gz" -C "$T/evil" ink-away.koplugin -C "$T/evil2" outside
+sum=$(sha256sum "$CH/inkaway-9.tar.gz" | cut -d' ' -f1)
+printf 'format=1\ncomponents=inkaway\ninkaway.version=9\ninkaway.url=file://%s/inkaway-9.tar.gz\ninkaway.sha256=%s\ninkaway.dest=.adds/koreader/plugins\ninkaway.top=ink-away.koplugin\n' "$CH" "$sum" > "$CH/manifest.txt"
+KPS_NOW=1000000 upd
+check "archive with a second top-level entry is refused" '[ ! -e "$KPS_ONBOARD/.adds/koreader/plugins/ink-away.koplugin" ]'
+check "and says why" 'grep -q "layout refused" "$ST/log.txt"'
+
+# 5 dest outside .adds is refused
+new_world 5; publish 1.0
+sed -i 's#^inkaway.dest=.*#inkaway.dest=../etc#' "$CH/manifest.txt"
+KPS_NOW=1000000 upd
+check "a dest outside .adds/ is refused" '[ ! -e "$KPS_ONBOARD/.adds/koreader/plugins/ink-away.koplugin" ] && grep -q "bad manifest" "$ST/log.txt"'
+
+# 6 KOReader open: downloaded, not installed; installs when closed
+new_world 6; publish 1.0; mkdir -p "$KPS_ONBOARD/.adds/koreader/plugins/ink-away.koplugin"; echo "version 0.9" > "$KPS_ONBOARD/.adds/koreader/plugins/ink-away.koplugin/main.lua"
+KPS_KOREADER_RUNNING=1 KPS_NOW=1000000 upd
+check "KOReader open: the old plugin is left alone" '[ "$(installed)" = "version 0.9" ]'
+check "KOReader open: the new one waits" '[ -d "$ST/pending/inkaway/tree" ]'
+KPS_KOREADER_RUNNING=0 upd --apply-pending
+check "installs once KOReader is closed" '[ "$(installed)" = "version 1.0" ] && [ ! -d "$ST/pending/inkaway" ]'
+
+# 7 low battery skips, charging overrides
+new_world 7; publish 1.0
+KPS_BATTERY=20 KPS_NOW=1000000 upd
+check "battery under the limit: no download" '[ -z "$(installed)" ]'
+KPS_BATTERY=20 KPS_CHARGING=1 KPS_NOW=1000000 upd
+check "battery low but charging: installs" '[ "$(installed)" = "version 1.0" ]'
+
+# 8 bad manifest header and unreachable source change nothing, then retry in 2 h
+new_world 8; publish 1.0; sed -i '1s/.*/format=2/' "$CH/manifest.txt"
+KPS_NOW=1000000 upd
+check "unknown manifest format is refused" '[ -z "$(installed)" ] && grep -q "unknown format" "$ST/log.txt"'
+sed -i '1s/.*/format=1/' "$CH/manifest.txt"
+KPS_NOW=1003000 upd
+check "after a failure it waits two hours" '[ -z "$(installed)" ]'
+KPS_NOW=1008000 upd
+check "and then retries" '[ "$(installed)" = "version 1.0" ]'
+
+# 9 only listed components, only https in production
+new_world 9; publish 1.0
+printf 'COMPONENTS=other\n' >> "$KPS_HOME/update.conf"
+KPS_NOW=1000000 upd
+check "COMPONENTS limits what is installed" '[ -z "$(installed)" ]'
+new_world 10; publish 1.0
+printf 'SOURCE=http://example.invalid/manifest.txt\n' > "$KPS_HOME/update.conf"
+KPS_NOW=1000000 upd
+check "a plain http source is refused" '[ -z "$(installed)" ] && grep -q "non-https" "$ST/log.txt"'
+
+# 10 the clock went backwards: due again; a held lock stops a second run
+new_world 11; publish 1.0; KPS_NOW=5000000 upd; publish 1.1
+KPS_NOW=1000 upd
+check "a clock that went backwards still checks" '[ "$(installed)" = "version 1.1" ]'
+new_world 12; publish 1.0; mkdir -p "$ST/lock"; echo $$ > "$ST/lock/pid"
+KPS_NOW=1000000 upd
+check "a live lock stops a second run" '[ -z "$(installed)" ]'
+
+# 11 install and removal agree on the names; stage.sh does not clobber a pending update
+new_world 14
+K="$W/kobo"; mkdir -p "$K/.kobo"; echo "N0,4.9.77,4.46.23852" > "$K/.kobo/version"
+bash "$HERE/build/stage.sh" "$K" --source "file://x/manifest.txt" >/dev/null
+check "stage.sh installs the udev rule archive" 'tar -tzf "$K/.kobo/KoboRoot.tgz" | grep -q "etc/udev/rules.d/98-kobo-private-stack.rules"'
+check "stage.sh writes update.conf with the source" 'grep -q "^SOURCE=file://x/manifest.txt" "$K/.adds/kobo-private-stack/update.conf"'
+echo "SOURCE=mine" > "$K/.adds/kobo-private-stack/update.conf"; rm "$K/.kobo/KoboRoot.tgz"; echo firmware > "$K/.kobo/KoboRoot.tgz"
+bash "$HERE/build/stage.sh" "$K" --source "file://other" >/dev/null
+check "a waiting KoboRoot.tgz is not replaced" '[ "$(cat $K/.kobo/KoboRoot.tgz)" = firmware ]'
+check "update.conf is not overwritten" '[ "$(cat $K/.adds/kobo-private-stack/update.conf)" = "SOURCE=mine" ]'
+. "$HERE/device/names.sh"
+check "the rule file name in the repo matches names.sh" '[ -f "$HERE/udev/$KPS_RULE_NAME" ]'
+rm -f "$K/.kobo/KoboRoot.tgz"; bash "$HERE/build/stage.sh" "$K" >/dev/null
+R="$W/root"; mkdir -p "$R"
+tar -xzf "$K/.kobo/KoboRoot.tgz" -C "$R"
+check "the rule is where the install puts it" '[ -f "$R/etc/udev/rules.d/98-kobo-private-stack.rules" ]'
+KPS_ROOT="$R" KPS_ONBOARD="$K" sh "$K/.adds/kobo-private-stack/remove.sh"
+check "removal deletes the rule the install wrote" '[ ! -e "$R/etc/udev/rules.d/98-kobo-private-stack.rules" ]'
+check "removal deletes the folder and the menu entry" '[ ! -e "$K/.adds/kobo-private-stack" ] && [ ! -e "$K/.adds/nm/kobo-private-stack" ]'
+check "the rule starts the hook script that exists" 'grep -o "/mnt/onboard/[^\"]*wifi-up.sh" "$HERE/udev/$KPS_RULE_NAME" | sed "s#/mnt/onboard/.adds/kobo-private-stack/##" | xargs -I{} test -f "$HERE/device/{}"'
+
+echo; echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]
