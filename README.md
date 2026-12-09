@@ -58,8 +58,8 @@ build/stage.sh /path/to/KOBOeReader --source https://example.org/channel/manifes
 
 This copies `device/` to `.adds/kobo-private-stack/`, never overwrites an existing `update.conf`,
 stages the udev rule as `.kobo/KoboRoot.tgz` (unless one is already waiting, which is never replaced),
-and writes three NickelMenu entries: KOReader (through the launcher), "Stack: check for updates",
-and "Stack: status". Eject; the Kobo installs the rule and restarts.
+and writes three NickelMenu entries: KOReader (through the launcher), "Stack - check for updates",
+and "Stack - status". Eject; the Kobo installs the rule and restarts.
 
 `stage.sh` also adds the one Nickel setting KOReader needs on firmware 4.17 and later:
 `ExcludeSyncFolders` in `.kobo/Kobo/Kobo eReader.conf`, backed up first and only when missing. Without
@@ -67,7 +67,7 @@ it, Nickel indexes KOReader's hidden folder after a reboot and fills **My Books*
 icons labelled "Unread" (seen on the device above: 312 such "books", none of them real). Pass
 `--sideloaded` to also enable sideloaded mode, so a new device's setup does not insist on an account.
 
-Requires NickelMenu. `device/preflight.sh` (menu entry "Stack: preflight") writes a read-only report
+Requires NickelMenu. `device/preflight.sh` (menu entry "Stack - preflight report") writes a read-only report
 of what the device offers (kernel, tunnel device, tools, https, space) to `state/preflight.txt`; read
 it over USB. `device/remove.sh` removes the rule, the folder and the menu entry; the udev
 rule's name lives in one place (`device/names.sh`) so install and removal cannot disagree.

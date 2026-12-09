@@ -140,6 +140,16 @@ printf '[ApplicationPreferences]\nCurrentLocale=en\n' > "$C"
 bash "$HERE/build/stage.sh" "$K" >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
 check "a config without [FeatureSettings] gets one" 'grep -q "^\[FeatureSettings\]" "$C" && grep -q "^ExcludeSyncFolders" "$C"'
 
+# 11c every NickelMenu line is well formed: menu_item:location:label:action:option:command, so six
+#     fields split on ":" (a colon inside a label makes seven, and Nickel reports "Config Error")
+new_world 17; K="$W/kobo"; mkdir -p "$K/.kobo"; echo x > "$K/.kobo/version"
+bash "$HERE/build/stage.sh" "$K" >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
+NM="$K/.adds/nm/kobo-private-stack"
+check "the menu file has entries" '[ "$(grep -c ^menu_item "$NM")" -ge 4 ]'
+check "every menu line has exactly six colon-separated fields" '[ -z "$(grep ^menu_item "$NM" | awk -F: "NF != 6")" ]'
+check "no label contains a colon" '! grep ^menu_item "$NM" | awk -F: "{print \$3}" | grep -q ":"'
+check "every menu line names a script that exists in device/" 'grep ^menu_item "$NM" | grep -o "kobo-private-stack/[a-z-]*\.sh" | sed "s#kobo-private-stack/##" | sort -u | while read f; do [ -f "$HERE/device/$f" ] || exit 1; done'
+
 # 11a the preflight report writes, exits 0, and changes nothing else
 new_world 15; before=$(find "$KPS_ONBOARD" -type f | sort | tr '\n' ' ')
 sh "$HERE/device/preflight.sh"; rc=$?

@@ -69,11 +69,13 @@ else
     echo "staged the udev rule as .kobo/KoboRoot.tgz"
 fi
 
+# NickelMenu fields are split on ":", so a label must never contain one (a colon in a label
+# makes the whole file a "Config Error" and offers to uninstall NickelMenu).
 cat > "$K/.adds/nm/kobo-private-stack" <<'NM'
 menu_item :main :KOReader :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/launch-koreader.sh
-menu_item :main :Stack: check for updates :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/update.sh --force
-menu_item :main :Stack: preflight (read-only report) :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/preflight.sh
-menu_item :main :Stack: status :cmd_output :20000:cat /mnt/onboard/.adds/kobo-private-stack/state/status.txt
+menu_item :main :Stack - check for updates :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/update.sh --force
+menu_item :main :Stack - preflight report :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/preflight.sh
+menu_item :main :Stack - status :cmd_output :20000:cat /mnt/onboard/.adds/kobo-private-stack/state/status.txt
 NM
 # the older direct KOReader entry would show twice
 rm -f "$K/.adds/nm/koreader"
