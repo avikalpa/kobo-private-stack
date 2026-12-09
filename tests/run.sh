@@ -125,6 +125,21 @@ new_world 12; publish 1.0; mkdir -p "$ST/lock"; echo $$ > "$ST/lock/pid"
 KPS_NOW=1000000 upd
 check "a live lock stops a second run" '[ -z "$(installed)" ]'
 
+# 11b the hidden-folder setting: added once, never duplicated, backed up; sideloaded mode on request
+new_world 16; K="$W/kobo"; mkdir -p "$K/.kobo/Kobo"; echo "N0,4.9.77,4.46.23852" > "$K/.kobo/version"
+printf '[ApplicationPreferences]\nCurrentLocale=en\n\n[FeatureSettings]\nAcceptPreviewUpgrades=true\n' > "$K/.kobo/Kobo/Kobo eReader.conf"
+bash "$HERE/build/stage.sh" "$K" --sideloaded >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
+C="$K/.kobo/Kobo/Kobo eReader.conf"
+check "ExcludeSyncFolders is added under [FeatureSettings] with the official value" 'grep -qxF "ExcludeSyncFolders=(\\\\.(?!kobo|adobe).+|([^.][^/]*/)+\\\\..+)" "$C" && awk "/^\[FeatureSettings\]/{f=1;next} f{print;exit}" "$C" | grep -q "^ExcludeSyncFolders"'
+check "the other settings are kept" 'grep -q "^AcceptPreviewUpgrades=true" "$C" && grep -q "^CurrentLocale=en" "$C"'
+check "sideloaded mode is added on request" 'grep -q "^SideloadedMode=true" "$C"'
+check "the config was backed up before changing" '[ "$(ls $K/.adds/kobo-private-stack/backup | wc -l)" -ge 1 ]'
+bash "$HERE/build/stage.sh" "$K" --sideloaded >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
+check "a second run adds nothing twice" '[ "$(grep -c "^ExcludeSyncFolders" "$C")" -eq 1 ] && [ "$(grep -c "^SideloadedMode" "$C")" -eq 1 ]'
+printf '[ApplicationPreferences]\nCurrentLocale=en\n' > "$C"
+bash "$HERE/build/stage.sh" "$K" >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
+check "a config without [FeatureSettings] gets one" 'grep -q "^\[FeatureSettings\]" "$C" && grep -q "^ExcludeSyncFolders" "$C"'
+
 # 11a the preflight report writes, exits 0, and changes nothing else
 new_world 15; before=$(find "$KPS_ONBOARD" -type f | sort | tr '\n' ' ')
 sh "$HERE/device/preflight.sh"; rc=$?

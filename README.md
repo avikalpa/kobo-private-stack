@@ -7,9 +7,12 @@ It is the device side of a private stack: calibre, [Calibre-Web NG](https://gith
 [Ink Away](https://github.com/EmirErtorer/ink-away.koplugin) handwriting sync, and (planned) an on-demand
 Tailscale connection for reaching your library away from home.
 
-> **Status.** The updater and its install scripts are tested in a sandbox (BusyBox `ash`, `dash`,
-> `bash`; 33 checks, each safety guard mutation-checked). They have **not yet run on a Kobo**. The
-> first device run is the next step; this file is updated with what actually happens.
+> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 45 checks, each safety guard
+> mutation-checked) and **on one device**: a Kobo Libra Colour (N428) on firmware 4.46.23852. On that
+> device the Wi-Fi trigger fired, the updater downloaded a component over https with the Kobo's own
+> `curl`, verified its SHA-256, unpacked it with BusyBox `tar` and installed it. Not yet tested: the
+> next update after a first install, a firmware update's effect on the trigger, other models and
+> battery cost (unmeasured).
 
 ## What it does
 
@@ -58,7 +61,15 @@ stages the udev rule as `.kobo/KoboRoot.tgz` (unless one is already waiting, whi
 and writes three NickelMenu entries: KOReader (through the launcher), "Stack: check for updates",
 and "Stack: status". Eject; the Kobo installs the rule and restarts.
 
-Requires NickelMenu. `device/remove.sh` removes the rule, the folder and the menu entry; the udev
+`stage.sh` also adds the one Nickel setting KOReader needs on firmware 4.17 and later:
+`ExcludeSyncFolders` in `.kobo/Kobo/Kobo eReader.conf`, backed up first and only when missing. Without
+it, Nickel indexes KOReader's hidden folder after a reboot and fills **My Books** with interface
+icons labelled "Unread" (seen on the device above: 312 such "books", none of them real). Pass
+`--sideloaded` to also enable sideloaded mode, so a new device's setup does not insist on an account.
+
+Requires NickelMenu. `device/preflight.sh` (menu entry "Stack: preflight") writes a read-only report
+of what the device offers (kernel, tunnel device, tools, https, space) to `state/preflight.txt`; read
+it over USB. `device/remove.sh` removes the rule, the folder and the menu entry; the udev
 rule's name lives in one place (`device/names.sh`) so install and removal cannot disagree.
 
 ## Make your own channel
@@ -83,7 +94,7 @@ No device and no network: manifests and archives are `file://` URLs.
 
 ## Limits
 
-- Tested in a sandbox only, until the first device run.
+- One device, one first run so far (see Status).
 - No signatures yet (see Trust).
 - A Kobo firmware update may remove the udev rule (the rule lives in the system area). Run
   `build/stage.sh` again after a firmware update; the user-partition files stay.

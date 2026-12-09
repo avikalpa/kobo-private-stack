@@ -11,8 +11,14 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 K=${1:?mount point of the Kobo}; shift || true
-SRC=""
-while [ $# -gt 0 ]; do case "$1" in --source) SRC=$2; shift 2 ;; *) echo "unknown option $1" >&2; exit 2 ;; esac; done
+SRC=""; SIDELOAD=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --source) SRC=$2; shift 2 ;;
+        --sideloaded) SIDELOAD=1; shift ;;
+        *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+done
 [ -f "$K/.kobo/version" ] || { echo "$K does not look like a Kobo (no .kobo/version)" >&2; exit 1; }
 . "$HERE/device/names.sh"
 
@@ -23,6 +29,31 @@ if [ ! -f "$H/update.conf" ]; then
     printf 'SOURCE=%s\nCHECK_HOURS=24\nMIN_BATTERY=40\n' "$SRC" > "$H/update.conf"
 elif [ -n "$SRC" ]; then
     echo "update.conf exists, left as it is (edit SOURCE there to change it)"
+fi
+
+# Kobo firmware 4.17 and later indexes hidden folders, and KOReader lives in one: without this
+# setting every KOReader file shows up as a "book" after a reboot. The config is backed up first
+# and only a missing line is added.
+CONF="$K/.kobo/Kobo/Kobo eReader.conf"
+EXCL='ExcludeSyncFolders=(\\.(?!kobo|adobe).+|([^.][^/]*/)+\\..+)'
+if [ -f "$CONF" ]; then
+    mkdir -p "$H/backup"
+    if ! grep -q '^ExcludeSyncFolders=' "$CONF"; then
+        cp "$CONF" "$H/backup/Kobo-eReader.conf.$(date +%Y%m%d-%H%M%S)"
+        if grep -q '^\[FeatureSettings\]' "$CONF"; then
+            EXCL="$EXCL" awk '{print} /^\[FeatureSettings\]/ && !done {print ENVIRON["EXCL"]; done=1}' "$CONF" > "$CONF.new" && mv "$CONF.new" "$CONF"
+        else
+            printf '\n[FeatureSettings]\n%s\n' "$EXCL" >> "$CONF"
+        fi
+        echo "added ExcludeSyncFolders (hidden folders are no longer indexed as books)"
+    fi
+    if [ "$SIDELOAD" = 1 ] && ! grep -q '^SideloadedMode=' "$CONF"; then
+        cp "$CONF" "$H/backup/Kobo-eReader.conf.sideload.$(date +%Y%m%d-%H%M%S)"
+        awk '{print} /^\[ApplicationPreferences\]/ && !done {print "SideloadedMode=true"; done=1}' "$CONF" > "$CONF.new" && mv "$CONF.new" "$CONF"
+        echo "enabled sideloaded mode (setup no longer asks for an account)"
+    fi
+else
+    echo "no Kobo config yet (the device has not finished its first start): run this again afterwards"
 fi
 
 # the rule, as a KoboRoot.tgz
