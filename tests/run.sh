@@ -138,6 +138,7 @@ check "the rule file name in the repo matches names.sh" '[ -f "$HERE/udev/$KPS_R
 rm -f "$K/.kobo/KoboRoot.tgz"; bash "$HERE/build/stage.sh" "$K" >/dev/null
 R="$W/root"; mkdir -p "$R"
 tar -xzf "$K/.kobo/KoboRoot.tgz" -C "$R"
+check "the archive holds only the rule file (no directory entries)" '[ "$(tar -tzf $K/.kobo/KoboRoot.tgz | wc -l)" -eq 1 ] && tar -tzvf $K/.kobo/KoboRoot.tgz | grep -q "^-rw-r--r--"'
 check "the rule is where the install puts it" '[ -f "$R/etc/udev/rules.d/98-kobo-private-stack.rules" ]'
 KPS_ROOT="$R" KPS_ONBOARD="$K" sh "$K/.adds/kobo-private-stack/remove.sh"
 check "removal deletes the rule the install wrote" '[ ! -e "$R/etc/udev/rules.d/98-kobo-private-stack.rules" ]'

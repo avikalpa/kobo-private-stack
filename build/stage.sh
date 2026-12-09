@@ -29,10 +29,12 @@ fi
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/etc/udev/rules.d"
 cp "$HERE/udev/$KPS_RULE_NAME" "$T/etc/udev/rules.d/$KPS_RULE_NAME"
+chmod 644 "$T/etc/udev/rules.d/$KPS_RULE_NAME"
 if [ -e "$K/.kobo/KoboRoot.tgz" ]; then
     echo "a KoboRoot.tgz is already waiting on the device: not replaced; run this again after it installs"
 else
-    tar --owner=0 --group=0 --numeric-owner -C "$T" -czf "$K/.kobo/KoboRoot.tgz" etc
+    # only the one file: directory entries would reset the modes of /etc and /etc/udev
+    tar --owner=0 --group=0 --numeric-owner -C "$T" -czf "$K/.kobo/KoboRoot.tgz" "etc/udev/rules.d/$KPS_RULE_NAME"
     echo "staged the udev rule as .kobo/KoboRoot.tgz"
 fi
 
