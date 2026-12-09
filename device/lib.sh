@@ -14,6 +14,7 @@ kps_log() {
     # keep the log small: it lives on the user partition
     if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 65536 ]; then mv "$LOG" "$LOG.1"; fi
     echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"
+    sync        # a device that freezes or is force-restarted must not lose the line that explains why
 }
 
 # kps_conf KEY DEFAULT: KEY=value from update.conf, else the default.

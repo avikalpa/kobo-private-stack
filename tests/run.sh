@@ -253,6 +253,15 @@ KPS_CHARGING=1 ts on
 check "manual start at home works when charging and does NOT accept routes" '[ -e "$TW/tailscale.args" ] && ! grep -q -- "--accept-routes" "$TW/tailscale.args"'
 tsdown
 
+# 14c2 a by-hand start leaves a readable trail
+ts_world 64; KPS_CHARGING=1 ts on
+check "manual start: the log says what it did, step by step" 'grep -q "starting the daemon" "$ST/log.txt" && grep -q "socket after" "$ST/log.txt" && grep -q "running up" "$ST/log.txt" && grep -q "tailscale: up" "$ST/log.txt"'
+check "manual start: the daemon's own output goes to a file on the user partition" '[ -e "$ST/tailscaled.log" ]'
+tsdown
+ts_world 65; KPS_CHARGING=1 KPS_TS_UP_RC=1 ts on
+check "a failed manual start logs why and the daemon's last lines" 'grep -q "up failed: login failed" "$ST/log.txt"'
+tsdown
+
 # 14d opt-in, safety guards
 ts_world 55; printf 'TAILSCALE=0\n' >> "$KPS_HOME/update.conf"; sed -i 's/^TAILSCALE=1$//' "$KPS_HOME/update.conf"
 ts auto-up

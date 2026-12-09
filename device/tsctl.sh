@@ -61,11 +61,14 @@ start_ts() {
     [ -x "$TS_HOME/tailscaled" ] && [ -x "$TS_HOME/tailscale" ] || { kps_log "tailscale: binaries not installed"; return 1; }
     mkdir -p "$TS_STATE" "$TS_RUN"; chmod 700 "$TS_STATE"
     kps_now > "$STATE/ts-starting"          # if this device hangs, the next run sees this and stops trying
+    sync                                    # the marker must reach the disk BEFORE anything that could hang
+    kps_log "tailscale: starting the daemon (charging=$(kps_charging && echo yes || echo no), battery=$(kps_battery)%)"
     : > "$TS_LOG"
     TS_NO_LOGS_NO_SUPPORT=true nohup "$TS_HOME/tailscaled" --state="$TS_STATE/tailscaled.state" \
         --socket="$SOCK" --tun=tailscale0 >> "$TS_LOG" 2>&1 &
     echo $! > "$PIDF"
     i=0; while [ $i -lt 20 ] && [ ! -e "$SOCK" ]; do sleep 1; i=$((i + 1)); done
+    kps_log "tailscale: daemon pid $(cat "$PIDF" 2>/dev/null), socket after ${i}s: $([ -e "$SOCK" ] && echo yes || echo NO)"
     if [ ! -e "$SOCK" ]; then
         kps_log "tailscale: daemon did not come up"
         tail -n 3 "$TS_LOG" 2>/dev/null | while read -r l; do kps_log "tailscaled: $l"; done
@@ -83,13 +86,15 @@ start_ts() {
     set -- up --accept-dns=false --netfilter-mode=off --shields-up --reset --hostname="$(kps_conf TS_HOSTNAME kobo)"
     [ "$_acc" = 1 ] && set -- "$@" --accept-routes
     [ -f "$TS_STATE/authkey" ] && set -- "$@" --auth-key="file:$TS_STATE/authkey"
+    kps_log "tailscale: running up (accept-routes=$_acc, key=$([ -f "$TS_STATE/authkey" ] && echo yes || echo no))"
     if timeout 90 "$TS_HOME/tailscale" --socket="$SOCK" "$@" >/dev/null 2>"$STATE/ts-up.err"; then
         rm -f "$TS_STATE/authkey" "$STATE/ts-starting" "$STATE/ts-up.err"
         hosts_add
         kps_log "tailscale: up (accept-routes=$_acc)"
         return 0
     fi
-    kps_log "tailscale: up failed: $(tail -n 2 "$STATE/ts-up.err" 2>/dev/null | tr '\n' ' ')"
+    kps_log "tailscale: up failed: $(tail -n 3 "$STATE/ts-up.err" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+    tail -n 8 "$TS_LOG" 2>/dev/null | while read -r l; do kps_log "tailscaled: $l"; done
     rm -f "$STATE/ts-up.err"
     stop_ts; rm -f "$STATE/ts-starting"
     return 1
@@ -128,6 +133,7 @@ cmd_on() {
     at_home; r=$?
     acc=0; [ $r = 1 ] && acc=1          # routes are accepted only when known to be away
     if ts_running; then echo "already running"; return 0; fi
+    TS_LOG="$STATE/tailscaled.log"          # a by-hand start is a test: keep the daemon's output readable over USB
     if start_ts $acc; then echo "up"; else echo "failed, see the log"; return 1; fi
 }
 
