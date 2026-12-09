@@ -7,7 +7,7 @@ It is the device side of a private stack: calibre, [Calibre-Web NG](https://gith
 [Ink Away](https://github.com/EmirErtorer/ink-away.koplugin) handwriting sync, and (planned) an on-demand
 Tailscale connection for reaching your library away from home.
 
-> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 159 checks, each safety guard
+> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 160 checks, each safety guard
 > mutation-checked) and **on one device**: a Kobo Libra Colour (N428) on firmware 4.46.23852. There the
 > Wi-Fi trigger fired, the updater downloaded a component over https with the Kobo's own `wget` (the
 > device has no `curl`), verified its SHA-256, unpacked it with BusyBox `tar` and installed it. That
@@ -82,20 +82,23 @@ Everything after this first install can be deployed over Wi-Fi (see "Deploying o
 
 ## The menu: four entries
 
-NickelMenu shows what a command prints, for under ten seconds. So each entry starts its work detached
-(`cmd_spawn`), and a chained `cmd_output` shows `state/screen.txt` a few seconds later. Every screen has the same
-shape: what the tap just did, a `---` line, then the state of the switches below it. Nothing is a "tap again to
-close" riddle: you always see both states.
+Each of SSH, Tailscale and Updates is a switch, and every screen reads the same way, top to bottom: the new
+state as a headline ("SSH is ON"), what to do with it (the command to connect, the address, what was updated),
+what the next tap will do, and a two-line summary of everything (both switches, battery, Wi-Fi, home or away).
+Problems are shown in words a reader can act on ("It needs Wi-Fi. Turn Wi-Fi on, then tap SSH again."), never as
+raw log lines.
 
-- **SSH**: one tap opens a remote-access window (below), the next tap closes it. Shows the address to connect to.
-- **Tailscale**: one tap starts it in the background (or stops it, or cancels a start still waiting for the
-  network). A refusal, such as a low battery, is printed, not silent.
-- **Updates**: checks now, then says in words whether something changed, what was downloaded or installed, what
-  is waiting, why a check could not finish (low battery, channel unreachable, refused signature), and lists what is
-  installed. The same check also runs by itself when Wi-Fi comes on.
-- **KOReader**: starts it through the launcher.
+- **SSH**: on/off. Shows the exact `ssh` command, and when the window closes itself.
+- **Tailscale**: on/off. While it is signing in, a tap shows progress instead of starting or cancelling anything;
+  it gives up by itself after 90 seconds and the next screen says why.
+- **Updates**: checks now. Says "Updated", "Update ready", "Up to date" or "Could not finish the check" with the
+  reason, then lists what is installed. A tap during a running check shows its progress. Checks also run by
+  themselves when Wi-Fi comes on.
+- **KOReader**: starts it.
 
-The same text is what `stackctl.sh ssh|tailscale|updates|status` prints over SSH.
+The screens are NickelMenu `cmd_output` dialogs (under ten seconds), so slow work runs detached and the screen
+reports what it can see within about five seconds. The same text is printed by `stackctl.sh ssh|tailscale|
+updates|status` over SSH.
 
 `stage.sh` also adds the one Nickel setting KOReader needs on firmware 4.17 and later:
 `ExcludeSyncFolders` in `.kobo/Kobo/Kobo eReader.conf`, backed up first and only when missing. Without
@@ -126,7 +129,7 @@ or as soon as the Wi-Fi goes away (the `70-ssh` module), and it costs nothing wh
 ### Deploying over SSH
 
 ```sh
-build/push.sh kobo            # copies device/ and verifies every file by SHA-256 on the device
+build/push.sh kobo            # unpacks into a staging folder, verifies it by SHA-256, then renames over the old files
 build/push.sh --verify kobo   # only compares
 ```
 

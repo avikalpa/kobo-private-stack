@@ -16,9 +16,14 @@ REMOTE=${KPS_REMOTE_HOME:-/mnt/onboard/.adds/kobo-private-stack}
 
 list() { ( cd "$HERE/device" && find . -type f ! -name update.conf ! -name pubkey.pem ! -path './state/*' ! -path './ts/*' ! -path './selftest/*' | sort ); }
 
+# Files are unpacked into a staging folder, checked there, and only then renamed over the old ones. A write that
+# fails half-way (a full or read-only filesystem) leaves every installed script whole, never empty.
 if [ "$VERIFY" = 0 ]; then
     tar -C "$HERE/device" --exclude=./update.conf --exclude=./pubkey.pem --exclude=./state --exclude=./ts --exclude=./selftest -cf - . \
-        | $SSHC "$HOST" "mkdir -p '$REMOTE' && tar -C '$REMOTE' -xf -"
+        | $SSHC "$HOST" "rm -rf '$REMOTE/.incoming' && mkdir -p '$REMOTE/.incoming' && tar -C '$REMOTE/.incoming' -xf - && sync"
+    ( cd "$HERE/device" && list | xargs sha256sum ) | $SSHC "$HOST" "cd '$REMOTE/.incoming' && sha256sum -c -" > /tmp/push-verify.$$ 2>&1 \
+        || { cat /tmp/push-verify.$$; rm -f /tmp/push-verify.$$; echo "STAGING FAILED on $HOST; nothing installed" >&2; exit 1; }
+    $SSHC "$HOST" "cd '$REMOTE/.incoming' && find . -type d | while read -r d; do mkdir -p \"../\$d\"; done && find . -type f | while read -r f; do mv -f \"\$f\" \"../\$f\" || exit 1; done && cd .. && rm -rf .incoming && sync"
 fi
 # the device checks its own files against our checksums
 ( cd "$HERE/device" && list | xargs sha256sum ) | $SSHC "$HOST" "cd '$REMOTE' && sha256sum -c -" > /tmp/push-verify.$$ 2>&1 || { cat /tmp/push-verify.$$; rm -f /tmp/push-verify.$$; echo "VERIFY FAILED on $HOST" >&2; exit 1; }

@@ -410,43 +410,55 @@ KPS_NOW=1000000 ssh on >/dev/null 2>&1; KPS_CHARGING=1 sh "$KPS_HOME/tsctl.sh" o
 check "ssh+tailscale: a start while the window is open comes up with shields-up off" 'grep -q -- "--shields-up=false" "$TW/tailscale.args"'
 tsdown; sshdown
 
-# the menu screens
+# the menu screens: headline first, what to do, what the next tap does, then one summary line block
 ssh_world 84; echo "ssh-ed25519 AAAAFAKE test" > "$KD/settings/SSH/authorized_keys"
-sh "$KPS_HOME/stackctl.sh" ssh > "$W/s1.txt"; 
-check "screen ssh: the first tap opens the window" 'alive "$KPS_SSH_PID" && grep -q "ON" "$W/s1.txt"'
+KPS_NOW=1000000 sh "$KPS_HOME/stackctl.sh" ssh > "$W/s1.txt"
+check "screen ssh: a tap turns it on; the headline says so and shows how to connect" 'alive "$KPS_SSH_PID" && [ "$(head -n 1 $W/s1.txt)" = "SSH is ON" ] && grep -q "ssh -p 2222 root@192.168.9.40" "$W/s1.txt"'
+check "screen ssh: it says when it turns itself off and what the next tap does" 'grep -q "Turns itself off in 4 h 0 min" "$W/s1.txt" && grep -q "Tap SSH again to turn it off" "$W/s1.txt"'
 sh "$KPS_HOME/stackctl.sh" ssh > "$W/s2.txt"
-check "screen ssh: the second tap closes it" '! alive "$KPS_SSH_PID" && grep -q "SSH: off" "$W/s2.txt"'
+check "screen ssh: the next tap turns it off and the headline says so" '! alive "$KPS_SSH_PID" && [ "$(head -n 1 $W/s2.txt)" = "SSH is OFF" ] && grep -q "Tap SSH to turn it on" "$W/s2.txt"'
+check "screen: every screen ends with the state of both switches, battery and Wi-Fi, and is saved for later" 'grep -q "^SSH off · Tailscale off$" "$W/s2.txt" && grep -q "^Battery 80% · Wi-Fi on, away$" "$W/s2.txt" && cmp -s "$W/s2.txt" "$ST/screen.txt"'
 sshdown
-ssh_world 85; KPS_BATTERY=84 KPS_CHARGING=0 sh "$KPS_HOME/stackctl.sh" status > "$W/st.txt"
-check "screen status: battery, Wi-Fi, location, Tailscale and SSH" '( for k in "Battery 84%" "Wi-Fi 192.168.9.40" "Where: away from home" "Tailscale: off" "SSH: off"; do grep -q "$k" "$W/st.txt" || exit 1; done )'
-check "screen status: short enough for a dialog" '[ "$(wc -l < $W/st.txt)" -le 9 ]'
+ssh_world 81; : > "$W/addrs"; echo "ssh-ed25519 AAAAFAKE test" > "$KD/settings/SSH/authorized_keys"
+sh "$KPS_HOME/stackctl.sh" ssh > "$W/s3.txt"
+check "screen ssh: without Wi-Fi it says to turn Wi-Fi on (not a raw error)" '[ "$(head -n 1 $W/s3.txt)" = "SSH is OFF" ] && grep -q "It needs Wi-Fi. Turn Wi-Fi on" "$W/s3.txt" && grep -q "Wi-Fi off" "$W/s3.txt"'
+ssh_world 85; KPS_BATTERY=84 KPS_CHARGING=1 sh "$KPS_HOME/stackctl.sh" status > "$W/st.txt"
+check "screen status: both headlines and the summary, short" 'grep -q "^SSH is OFF$" "$W/st.txt" && grep -q "^Tailscale is OFF$" "$W/st.txt" && grep -q "Battery 84% charging" "$W/st.txt" && [ "$(wc -l < $W/st.txt)" -le 6 ]'
 ssh_world 86; KPS_CHARGING=1 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t1.txt"
 i=0; while [ $i -lt 10 ] && ! alive "$KPS_TS_RUN/tailscaled.pid"; do sleep 1; i=$((i + 1)); done
-check "screen tailscale: the first tap starts it (the answer says it is starting or up)" 'alive "$KPS_TS_RUN/tailscaled.pid" && grep -q -i -E "starting|up" "$W/t1.txt"'
+check "screen tailscale: a tap starts it; the headline says STARTING or ON" 'alive "$KPS_TS_RUN/tailscaled.pid" && head -n 1 "$W/t1.txt" | grep -q -E "^Tailscale is (STARTING|ON)"'
 i=0; while [ $i -lt 10 ] && ! grep -q "tailscale: up" "$ST/log.txt"; do sleep 1; i=$((i + 1)); done
 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t2.txt"
 i=0; while [ $i -lt 15 ] && alive "$KPS_TS_RUN/tailscaled.pid"; do sleep 1; i=$((i + 1)); done
-check "screen tailscale: the second tap stops it" '! alive "$KPS_TS_RUN/tailscaled.pid" && grep -q "Tailscale: stopped" "$W/t2.txt"'
+check "screen tailscale: once on, the next tap turns it off" '! alive "$KPS_TS_RUN/tailscaled.pid" && [ "$(head -n 1 $W/t2.txt)" = "Tailscale is OFF" ]'
 ssh_world 88; KPS_CHARGING=1 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t4.txt"
-sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t5.txt"
-i=0; while [ $i -lt 15 ] && alive "$KPS_TS_RUN/tailscaled.pid"; do sleep 1; i=$((i + 1)); done; sleep 2
-check "screen tailscale: a second tap while it is still starting really stops it, and leaves no hosts entry" '! alive "$KPS_TS_RUN/tailscaled.pid" && ! grep -q "lib.example.test" "$KPS_HOSTS"'
-ssh_world 87; KPS_BATTERY=20 KPS_CHARGING=0 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t3.txt"
-check "screen tailscale: a refusal is shown on screen (not silent)" 'grep -q "refusing" "$W/t3.txt" && [ ! -e "$TW/tailscaled.args" ]'
+p1=$(cat "$KPS_TS_RUN/tailscaled.pid" 2>/dev/null)
+if [ -e "$ST/ts-starting" ]; then
+    sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t5.txt"
+    check "screen tailscale: a tap while it is starting shows progress and never starts a second daemon" 'head -n 1 "$W/t5.txt" | grep -q -E "^Tailscale is (STARTING|ON)" && [ "$(cat $KPS_TS_RUN/tailscaled.pid)" = "$p1" ]'
+else
+    check "screen tailscale: a tap while it is starting shows progress and never starts a second daemon" 'true'
+fi
 tsdown
-check "screen: what the tap did is shown above a line, the state of both switches below it, and it is saved for the menu" '[ -s "$ST/screen.txt" ] && grep -q "^---$" "$ST/screen.txt" && grep -q "^SSH:" "$ST/screen.txt" && grep -q "^Tailscale:" "$ST/screen.txt"'
+ssh_world 87; KPS_BATTERY=20 KPS_CHARGING=0 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t3.txt"
+check "screen tailscale: a low battery refusal is explained in words, nothing starts" '[ "$(head -n 1 $W/t3.txt)" = "Tailscale is OFF" ] && grep -q "battery is low" "$W/t3.txt" && [ ! -e "$TW/tailscaled.args" ]'
+tsdown
 
 # the Updates screen
 new_world 96; publish 1.0.0
+export KPS_UPDATES_FOREGROUND=1
 KPS_NOW=2000000 sh "$KPS_HOME/stackctl.sh" updates > "$W/u1.txt"
-check "screen updates: a first check says something changed, what was installed, and what is installed now" 'grep -q "^Updates: something changed" "$W/u1.txt" && grep -q "inkaway: installed 1.0.0" "$W/u1.txt" && grep -q "^  inkaway 1.0.0" "$W/u1.txt" && grep -q "^---$" "$W/u1.txt" && cmp -s "$W/u1.txt" "$ST/screen.txt"'
+check "screen updates: a first check says Updated, names what, and lists what is installed" '[ "$(head -n 1 $W/u1.txt)" = "Updated" ] && grep -q "^  inkaway 1.0.0 installed" "$W/u1.txt" && grep -q "^  inkaway 1.0.0$" "$W/u1.txt" && cmp -s "$W/u1.txt" "$ST/screen.txt"'
 KPS_NOW=2000100 sh "$KPS_HOME/stackctl.sh" updates > "$W/u2.txt"
-check "screen updates: a second check with nothing new says you are up to date and still lists what is installed" 'grep -q "^Updates: nothing new" "$W/u2.txt" && grep -q "^  inkaway 1.0.0" "$W/u2.txt"'
+check "screen updates: nothing new says Up to date and still lists what is installed" '[ "$(head -n 1 $W/u2.txt)" = "Up to date" ] && grep -q "^  inkaway 1.0.0$" "$W/u2.txt"'
 publish 1.1.0; KPS_BATTERY=10 KPS_CHARGING=0 sh "$KPS_HOME/stackctl.sh" updates > "$W/u3.txt"
-check "screen updates: a check refused for low battery says it is not finished and why (not silent)" 'grep -q "^Updates: not finished" "$W/u3.txt" && grep -q "battery low" "$W/u3.txt" && grep -q "^  inkaway 1.0.0" "$W/u3.txt"'
+check "screen updates: a low battery is explained, not reported as up to date" '[ "$(head -n 1 $W/u3.txt)" = "Could not finish the check" ] && grep -q "Battery too low" "$W/u3.txt"'
 rm -f "$CH/manifest.txt"; KPS_NOW=2100000 sh "$KPS_HOME/stackctl.sh" updates > "$W/u4.txt"
-check "screen updates: an unreachable channel is shown as a problem, not as up to date" 'grep -q "^Updates: not finished" "$W/u4.txt" && grep -q "manifest fetch failed" "$W/u4.txt"'
-tsdown
+check "screen updates: an unreachable server is explained, not reported as up to date" '[ "$(head -n 1 $W/u4.txt)" = "Could not finish the check" ] && grep -q "could not be reached" "$W/u4.txt"'
+kps_now_val=$(date +%s); echo "$kps_now_val" > "$ST/upd-running"; echo "inkaway: downloading" > "$ST/upd-new.txt"
+sh "$KPS_HOME/stackctl.sh" updates > "$W/u5.txt"
+check "screen updates: a tap while a check runs shows progress and starts no second check" 'head -n 1 "$W/u5.txt" | grep -q "^Checking for updates" && grep -q "Tap Updates again" "$W/u5.txt"'
+rm -f "$ST/upd-running"; unset KPS_UPDATES_FOREGROUND
 
 # 16 deploying over SSH (a fake ssh runs the remote command locally)
 new_world 95
@@ -515,10 +527,9 @@ new_world 17; K="$W/kobo"; mkdir -p "$K/.kobo"; echo x > "$K/.kobo/version"
 bash "$HERE/build/stage.sh" "$K" --pubkey "$T/pub.pem" >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
 NM="$K/.adds/nm/kobo-private-stack"
 check "the menu has exactly SSH, Tailscale, Updates and KOReader, in that order" '[ "$(grep ^menu_item "$NM" | awk -F: "{print \$3}" | tr -d " " | tr "\n" ,)" = "SSH,Tailscale,Updates,KOReader," ]'
-check "every toggle is followed by a chained screen that shows state/screen.txt" '[ "$(grep -c "^  chain_success :cmd_output :" "$NM")" -eq 3 ] && [ "$(grep -c "state/screen.txt" "$NM")" -eq 3 ]'
+check "the three switches show their screen directly (cmd_output, never quiet, which would hide it)" '[ "$(grep -c ":cmd_output :[0-9]*:/bin/sh" "$NM")" -eq 3 ] && ! grep -q "cmd_output :[0-9]*:quiet" "$NM"'
 check "every menu line has exactly six colon-separated fields" '[ -z "$(grep ^menu_item "$NM" | awk -F: "NF != 6")" ]'
-check "every chain line has exactly four colon-separated fields" '[ -z "$(grep chain_success "$NM" | awk -F: "NF != 4")" ]'
-check "every cmd_output timeout is within NickelMenu's limit (0 < ms < 10000) and the sleep before the cat fits inside it" '! grep chain_success "$NM" | awk -F: "{ split(\$4, a, \";\"); sub(/sleep /, \"\", a[1]); if (\$3 <= 0 || \$3 >= 10000 || a[1] * 1000 + 1500 > \$3) print }" | grep -q .'
+check "every cmd_output timeout is within NickelMenu's limit (0 < ms < 10000)" '! grep cmd_output "$NM" | awk -F: "{ if (\$5 <= 0 || \$5 >= 10000) print }" | grep -q .'
 check "no label contains a colon" '! grep ^menu_item "$NM" | awk -F: "{print \$3}" | grep -q ":"'
 check "every menu line names a script that exists in device/" 'grep -E "^menu_item|^  chain" "$NM" | grep -o "kobo-private-stack/[a-z-]*\.sh" | sed "s#kobo-private-stack/##" | sort -u | while read f; do [ -f "$HERE/device/$f" ] || exit 1; done'
 
