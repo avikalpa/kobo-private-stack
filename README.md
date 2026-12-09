@@ -7,7 +7,7 @@ It is the device side of a private stack: calibre, [Calibre-Web NG](https://gith
 [Ink Away](https://github.com/EmirErtorer/ink-away.koplugin) handwriting sync, and (planned) an on-demand
 Tailscale connection for reaching your library away from home.
 
-> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 150 checks, each safety guard
+> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 159 checks, each safety guard
 > mutation-checked) and **on one device**: a Kobo Libra Colour (N428) on firmware 4.46.23852. There the
 > Wi-Fi trigger fired, the updater downloaded a component over https with the Kobo's own `wget` (the
 > device has no `curl`), verified its SHA-256, unpacked it with BusyBox `tar` and installed it. That
@@ -77,21 +77,25 @@ build/stage.sh /path/to/KOBOeReader --source https://example.org/channel/manifes
 
 This copies `device/` to `.adds/kobo-private-stack/`, never overwrites an existing `update.conf`,
 stages the udev rule as `.kobo/KoboRoot.tgz` (unless one is already waiting, which is never replaced),
-and writes the NickelMenu entries: KOReader (through the launcher), "Stack - check for updates",
-"Stack - preflight report", and the three screens below. Eject; the Kobo installs the rules and restarts.
+and writes the four NickelMenu entries below (SSH, Tailscale, Updates, KOReader). Eject; the Kobo installs the rules and restarts.
 Everything after this first install can be deployed over Wi-Fi (see "Deploying over SSH").
 
-## The menu: three screens
+## The menu: four entries
 
-NickelMenu allows a command under ten seconds and shows what it prints, so each entry answers
-quickly and anything slow runs in the background:
+NickelMenu shows what a command prints, for under ten seconds. So each entry starts its work detached
+(`cmd_spawn`), and a chained `cmd_output` shows `state/screen.txt` a few seconds later. Every screen has the same
+shape: what the tap just did, a `---` line, then the state of the switches below it. Nothing is a "tap again to
+close" riddle: you always see both states.
 
-- **Stack - Tailscale**: one tap toggles it. If it is stopped it starts in the background and says so; if it is
-  running it stops. A second tap while a start is still waiting for the network cancels it and leaves nothing
-  behind. A refusal (for example a low battery) is printed, not silent.
-- **Stack - SSH**: one tap opens, or closes, a remote-access window (below).
-- **Stack - status**: battery, Wi-Fi address, home or away, Tailscale, SSH, installed versions and the last
-  update check, in about eight lines.
+- **SSH**: one tap opens a remote-access window (below), the next tap closes it. Shows the address to connect to.
+- **Tailscale**: one tap starts it in the background (or stops it, or cancels a start still waiting for the
+  network). A refusal, such as a low battery, is printed, not silent.
+- **Updates**: checks now, then says in words whether something changed, what was downloaded or installed, what
+  is waiting, why a check could not finish (low battery, channel unreachable, refused signature), and lists what is
+  installed. The same check also runs by itself when Wi-Fi comes on.
+- **KOReader**: starts it through the launcher.
+
+The same text is what `stackctl.sh ssh|tailscale|updates|status` prints over SSH.
 
 `stage.sh` also adds the one Nickel setting KOReader needs on firmware 4.17 and later:
 `ExcludeSyncFolders` in `.kobo/Kobo/Kobo eReader.conf`, backed up first and only when missing. Without
@@ -99,7 +103,7 @@ it, Nickel indexes KOReader's hidden folder after a reboot and fills **My Books*
 icons labelled "Unread" (seen on the device above: 312 such "books", none of them real). Pass
 `--sideloaded` to also enable sideloaded mode, so a new device's setup does not insist on an account.
 
-Requires NickelMenu. `device/preflight.sh` (menu entry "Stack - preflight report") writes a read-only report
+Requires NickelMenu. `device/preflight.sh` (run `sh preflight.sh` over SSH or from the file manager) writes a read-only report
 of what the device offers (kernel, tunnel device, tools, https, space) to `state/preflight.txt`; read
 it over USB. `device/remove.sh` removes the rule, the folder and the menu entry; the udev
 rule's name lives in one place (`device/names.sh`) so install and removal cannot disagree.
@@ -107,8 +111,8 @@ rule's name lives in one place (`device/names.sh`) so install and removal cannot
 ## Remote access window (SSH)
 
 So that the device can be maintained without a cable, `sshctl.sh` starts KOReader's own `dropbear` for a limited
-time. It is a **window, not a service**: it never opens by itself, it closes after `SSH_MINUTES` (15) or as soon as
-the Wi-Fi goes away (the `70-ssh` module), and it costs nothing while closed.
+time. It is a **window, not a service**: it never opens by itself, it closes after `SSH_MINUTES` (240; 0 means until you close it)
+or as soon as the Wi-Fi goes away (the `70-ssh` module), and it costs nothing while closed.
 
 - **Key login only** (`-s`): it refuses to start unless `settings/SSH/authorized_keys` holds a key, and a password
   login is never offered. Host keys are created on first use.
@@ -177,7 +181,7 @@ TS_HOSTNAME=kobo
 MIN_BATTERY_TS=30
 ```
 
-By hand: the "Stack - Tailscale" menu screen, or `tsctl.sh on [--force] | off | status | reset`. A by-hand start
+By hand: the "Tailscale" menu entry, or `tsctl.sh on [--force] | off | status | reset`. A by-hand start
 is refused only when the device is neither charging nor above `MIN_BATTERY_MANUAL` percent (50), and at home it
 starts without accepting routes.
 

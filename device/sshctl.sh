@@ -3,7 +3,8 @@
 # password) for SSH_MINUTES (15), and closes by itself when the time is up or the Wi-Fi goes away. It exists so the
 # device can be maintained without a USB cable; it is never started automatically.
 #
-#   sshctl.sh on [MINUTES]   open the window (refuses without an authorized key or without a Wi-Fi address)
+#   sshctl.sh on [MINUTES]   open the window (refuses without an authorized key or without a Wi-Fi address).
+#                            Default SSH_MINUTES=240 (a battery safety cap for long sessions); 0 = until closed or the Wi-Fi goes.
 #   sshctl.sh off            close it
 #   sshctl.sh expire         (internal) close it if its time is up, otherwise wait for the rest
 #   sshctl.sh line           one status line
@@ -15,6 +16,8 @@ KDIR="${KPS_KOREADER_DIR:-$KPS_ONBOARD/.adds/koreader}"
 DROPBEAR="${KPS_DROPBEAR:-$KDIR/dropbear}"
 SSH_PIDF="${KPS_SSH_PID:-/tmp/kps-dropbear.pid}"
 SSH_UNTIL="$STATE/ssh-until"
+SSH_LOG="$STATE/dropbear.log"
+NETSTAT="${KPS_NETSTAT:-netstat}"
 TS_SOCK="${KPS_TS_RUN:-/var/run/tailscale}/tailscaled.sock"
 
 # Tailscale runs with incoming connections blocked (shields-up). An SSH window over the tailnet needs them allowed
@@ -34,9 +37,16 @@ ssh_stop() {
     kps_log "ssh: window closed"
 }
 
+# Is something really listening on the port? (BusyBox netstat; when the applet is missing, trust the process)
+port_listening() {
+    [ -n "${KPS_SKIP_PORT_CHECK:-}" ] && return 0
+    command -v "$NETSTAT" >/dev/null 2>&1 || return 0
+    "$NETSTAT" -ltn 2>/dev/null | grep -q ":$SSH_PORT "
+}
+
 ssh_start() {
-    mins=${1:-$(kps_conf SSH_MINUTES 15)}
-    case "$mins" in ""|*[!0-9]*) mins=15 ;; esac
+    mins=${1:-$(kps_conf SSH_MINUTES 240)}
+    case "$mins" in ""|*[!0-9]*) mins=240 ;; esac
     if ssh_running; then :; else
         [ -x "$DROPBEAR" ] || { echo "SSH: dropbear not found ($DROPBEAR)"; return 1; }
         [ -s "$KDIR/settings/SSH/authorized_keys" ] || { echo "SSH: no authorized key, so it will not start (a password login is never offered)"; kps_log "ssh: refused, no authorized key"; return 1; }
@@ -44,29 +54,43 @@ ssh_start() {
         # a pseudo-terminal device is needed for a shell; Kobo's init does not always set it up
         [ -d /dev/pts ] || { mkdir -p /dev/pts 2>/dev/null; mount -t devpts devpts /dev/pts 2>/dev/null; }
         # key login only (-s), host keys made on first use (-R), log to stderr and not to the screen (-E)
-        ( cd "$KDIR" && "$DROPBEAR" -E -R -s -p "$SSH_PORT" -P "$SSH_PIDF" ) >/dev/null 2>&1 \
-            || { echo "SSH: could not start dropbear"; kps_log "ssh: dropbear failed to start"; return 1; }
-        kps_log "ssh: window opened on port $SSH_PORT for $mins min"
+        : > "$SSH_LOG"
+        ( cd "$KDIR" && "$DROPBEAR" -E -R -s -p "$SSH_PORT" -P "$SSH_PIDF" ) >> "$SSH_LOG" 2>&1 \
+            || { echo "SSH: could not start dropbear"; tail -n 2 "$SSH_LOG" 2>/dev/null; kps_log "ssh: dropbear failed to start: $(tail -n 1 "$SSH_LOG" 2>/dev/null)"; return 1; }
+        i=0; while [ $i -lt 4 ] && ! { ssh_running && port_listening; }; do sleep 1; i=$((i + 1)); done
+        if ! { ssh_running && port_listening; }; then
+            echo "SSH: started but nothing is listening on port $SSH_PORT"
+            tail -n 2 "$SSH_LOG" 2>/dev/null
+            kps_log "ssh: not listening after start (pid $(cat "$SSH_PIDF" 2>/dev/null)): $(tail -n 1 "$SSH_LOG" 2>/dev/null)"
+            ssh_stop; return 1
+        fi
+        kps_log "ssh: window opened on port $SSH_PORT for $mins min (0 = until closed)"
     fi
-    echo $(( $(kps_now) + mins * 60 )) > "$SSH_UNTIL"
+    if [ "$mins" -gt 0 ]; then
+        echo $(( $(kps_now) + mins * 60 )) > "$SSH_UNTIL"
+        # the window closes by itself, even if nobody ever connects
+        nohup sh -c "sleep $((mins * 60 + 2)); exec sh '$DIR/sshctl.sh' expire" >/dev/null 2>&1 </dev/null &
+    else
+        echo 0 > "$SSH_UNTIL"
+    fi
     ts_shields false
-    # the window closes by itself, even if nobody ever connects
-    nohup sh -c "sleep $((mins * 60 + 2)); exec sh '$DIR/sshctl.sh' expire" >/dev/null 2>&1 </dev/null &
     return 0
 }
 
 ssh_expire() {
     ssh_running || { rm -f "$SSH_UNTIL"; return 0; }
     until=$(cat "$SSH_UNTIL" 2>/dev/null); case "$until" in ""|*[!0-9]*) until=0 ;; esac
+    [ "$until" -eq 0 ] && return 0                              # no time limit was asked for
     if [ "$(kps_now)" -ge "$until" ]; then ssh_stop; fi        # a later "on" moved the time: the newer timer closes it
 }
 
 ssh_line() {
     if ssh_running; then
         until=$(cat "$SSH_UNTIL" 2>/dev/null); case "$until" in ""|*[!0-9]*) until=0 ;; esac
-        left=$(( (until - $(kps_now) + 59) / 60 )); [ $left -lt 0 ] && left=0
         a=$(local_addrs | head -n 1 | awk '{print $2}')
-        echo "SSH: ON, ${left} min left. ssh -p $SSH_PORT root@${a:-?}"
+        if [ "$until" -eq 0 ]; then lefttxt="until you turn it off"; else
+            left=$(( (until - $(kps_now) + 59) / 60 )); [ $left -lt 0 ] && left=0; lefttxt="${left} min left"; fi
+        echo "SSH: ON, $lefttxt. ssh -p $SSH_PORT root@${a:-?}"
     else
         echo "SSH: off"
     fi

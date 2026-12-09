@@ -80,14 +80,15 @@ fi
 # NickelMenu fields are split on ":", so a label must never contain one (a colon in a label
 # makes the whole file a "Config Error" and offers to uninstall NickelMenu).
 cat > "$K/.adds/nm/kobo-private-stack" <<'NM'
+menu_item :main :SSH :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/stackctl.sh ssh
+  chain_success :cmd_output :9000:sleep 6; /bin/cat /mnt/onboard/.adds/kobo-private-stack/state/screen.txt
+menu_item :main :Tailscale :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/stackctl.sh tailscale
+  chain_success :cmd_output :9000:sleep 6; /bin/cat /mnt/onboard/.adds/kobo-private-stack/state/screen.txt
+menu_item :main :Updates :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/stackctl.sh updates
+  chain_success :cmd_output :9000:sleep 7; /bin/cat /mnt/onboard/.adds/kobo-private-stack/state/screen.txt
 menu_item :main :KOReader :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/launch-koreader.sh
-menu_item :main :Stack - check for updates :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/update.sh --force
-menu_item :main :Stack - preflight report :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/preflight.sh
-menu_item :main :Stack - Tailscale :cmd_output :9000:/bin/sh /mnt/onboard/.adds/kobo-private-stack/stackctl.sh tailscale
-menu_item :main :Stack - SSH :cmd_output :9000:/bin/sh /mnt/onboard/.adds/kobo-private-stack/stackctl.sh ssh
-menu_item :main :Stack - status :cmd_output :9000:/bin/sh /mnt/onboard/.adds/kobo-private-stack/stackctl.sh status
 NM
-# the older direct KOReader entry would show twice
+# the older direct KOReader entry would show twice (and the entries of earlier versions are gone on purpose)
 rm -f "$K/.adds/nm/koreader"
 sync
 echo "done; eject and unplug the Kobo"

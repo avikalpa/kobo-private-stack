@@ -270,6 +270,14 @@ ts_world 72; unset KPS_TS_STATE; export KPS_TS_CANDIDATES="$GOOD"
 check "state folder: a folder that refuses a 2 MB write is skipped, and with none left nothing starts" '[ ! -e "$TW/tailscaled.args" ] && grep -q "2 MB write failed" "$ST/log.txt" && grep -q "no folder on the system partition accepts" "$ST/log.txt" && [ ! -e "$ST/ts-starting" ]'
 unset KPS_TS_CANDIDATES; rm -rf "$GOOD" "$GOOD-other"
 
+ts_world 73; unset KPS_TS_STATE
+mkdir -p "/dev/shm/kps-test-$$-old" "$GOOD"; echo "{}" > "/dev/shm/kps-test-$$-old/tailscaled.state"
+export KPS_TS_CANDIDATES="/dev/shm/kps-test-$$-old $GOOD"
+KPS_CHARGING=1 ts on
+check "state folder: a leftover state in a memory-backed folder does NOT win" 'grep -q -- "--statedir=$GOOD" "$TW/tailscaled.args" && ! grep -q -- "--statedir=/dev/shm" "$TW/tailscaled.args"'
+tsdown; unset KPS_TS_CANDIDATES; rm -rf "/dev/shm/kps-test-$$-old" "$GOOD"
+check "state folder: the default order prefers the system partition over /var/lib" 'grep -q "TS_CANDIDATES=.*/usr/local/lib/tailscale /etc/tailscale /var/lib/tailscale" "$HERE/device/tsctl.sh" || grep -q "/usr/local/lib/tailscale /etc/tailscale /var/lib/tailscale" "$HERE/device/tsctl.sh"'
+
 # 14c at home: nothing starts; a tailnet address in the home range does not count as home
 ts_world 52
 printf 'wlan0 192.168.2.31\n' > "$KPS_IP_ADDRS"; ts auto-up
@@ -346,7 +354,7 @@ check "needs_home: HOME_SUBNETS unset counts as not at home" '[ ! -e "$KPS_HOME/
 ssh_world() {
     ts_world "$1"
     KD="$W/onboard/.adds/koreader"; mkdir -p "$KD/settings/SSH"
-    export KPS_KOREADER_DIR="$KD" KPS_SSH_PID="$W/dropbear.pid" KPS_TOGGLE_WAIT=1
+    export KPS_KOREADER_DIR="$KD" KPS_SSH_PID="$W/dropbear.pid" KPS_TOGGLE_WAIT=1 KPS_SKIP_PORT_CHECK=1
     cat > "$KD/dropbear" <<'STUB'
 #!/bin/sh
 echo "$@" > "$KPS_STUBDIR/dropbear.args"; pwd > "$KPS_STUBDIR/dropbear.cwd"
@@ -368,10 +376,10 @@ KPS_NOW=1000000 ssh on >"$W/out.txt" 2>&1
 check "ssh: starts with key login only (-s), host keys on demand (-R), the configured port" '( a=" $(cat $TW/dropbear.args) "; case "$a" in *" -s "*) ;; *) exit 1 ;; esac; case "$a" in *" -R "*) ;; *) exit 1 ;; esac; case "$a" in *" -p 2222 "*) ;; *) exit 1 ;; esac )'
 check "ssh: it never offers a password login (no -n, no -g...)" '! grep -q -- "-n" "$TW/dropbear.args" && ! grep -q -- "-g" "$TW/dropbear.args"'
 check "ssh: dropbear runs from KOReader's folder so its relative key path works" '[ "$(cat $TW/dropbear.cwd)" = "$KD" ]'
-check "ssh: the window is 15 minutes by default and the screen tells how to connect" '[ "$(cat $ST/ssh-until)" = 1000900 ] && grep -q "ON, 15 min left. ssh -p 2222 root@192.168.9.40" "$W/out.txt"'
-KPS_NOW=1000500 ssh expire
+check "ssh: the window is 240 minutes by default and the screen tells how to connect" '[ "$(cat $ST/ssh-until)" = 1014400 ] && grep -q "ON, 240 min left. ssh -p 2222 root@192.168.9.40" "$W/out.txt"'
+KPS_NOW=1010000 ssh expire
 check "ssh: before the time is up the window stays open" 'alive "$KPS_SSH_PID"'
-KPS_NOW=1000901 ssh expire
+KPS_NOW=1014401 ssh expire
 check "ssh: when the time is up it closes by itself" '! alive "$KPS_SSH_PID" && [ ! -e "$ST/ssh-until" ]'
 sshdown
 ssh_world 83; echo "ssh-ed25519 AAAAFAKE test" > "$KD/settings/SSH/authorized_keys"
@@ -410,7 +418,7 @@ sh "$KPS_HOME/stackctl.sh" ssh > "$W/s2.txt"
 check "screen ssh: the second tap closes it" '! alive "$KPS_SSH_PID" && grep -q "SSH: off" "$W/s2.txt"'
 sshdown
 ssh_world 85; KPS_BATTERY=84 KPS_CHARGING=0 sh "$KPS_HOME/stackctl.sh" status > "$W/st.txt"
-check "screen status: battery, Wi-Fi, location, Tailscale, SSH and installed versions" 'for k in "Battery 84%" "Wi-Fi: 192.168.9.40" "Where: away from home" "Tailscale: off" "SSH: off" "Installed:"; do grep -q "$k" "$W/st.txt" || exit 1; done'
+check "screen status: battery, Wi-Fi, location, Tailscale and SSH" '( for k in "Battery 84%" "Wi-Fi 192.168.9.40" "Where: away from home" "Tailscale: off" "SSH: off"; do grep -q "$k" "$W/st.txt" || exit 1; done )'
 check "screen status: short enough for a dialog" '[ "$(wc -l < $W/st.txt)" -le 9 ]'
 ssh_world 86; KPS_CHARGING=1 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t1.txt"
 i=0; while [ $i -lt 10 ] && ! alive "$KPS_TS_RUN/tailscaled.pid"; do sleep 1; i=$((i + 1)); done
@@ -418,13 +426,26 @@ check "screen tailscale: the first tap starts it (the answer says it is starting
 i=0; while [ $i -lt 10 ] && ! grep -q "tailscale: up" "$ST/log.txt"; do sleep 1; i=$((i + 1)); done
 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t2.txt"
 i=0; while [ $i -lt 15 ] && alive "$KPS_TS_RUN/tailscaled.pid"; do sleep 1; i=$((i + 1)); done
-check "screen tailscale: the second tap stops it" '! alive "$KPS_TS_RUN/tailscaled.pid" && grep -q "stopping" "$W/t2.txt"'
+check "screen tailscale: the second tap stops it" '! alive "$KPS_TS_RUN/tailscaled.pid" && grep -q "Tailscale: stopped" "$W/t2.txt"'
 ssh_world 88; KPS_CHARGING=1 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t4.txt"
 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t5.txt"
 i=0; while [ $i -lt 15 ] && alive "$KPS_TS_RUN/tailscaled.pid"; do sleep 1; i=$((i + 1)); done; sleep 2
 check "screen tailscale: a second tap while it is still starting really stops it, and leaves no hosts entry" '! alive "$KPS_TS_RUN/tailscaled.pid" && ! grep -q "lib.example.test" "$KPS_HOSTS"'
 ssh_world 87; KPS_BATTERY=20 KPS_CHARGING=0 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t3.txt"
 check "screen tailscale: a refusal is shown on screen (not silent)" 'grep -q "refusing" "$W/t3.txt" && [ ! -e "$TW/tailscaled.args" ]'
+tsdown
+check "screen: what the tap did is shown above a line, the state of both switches below it, and it is saved for the menu" '[ -s "$ST/screen.txt" ] && grep -q "^---$" "$ST/screen.txt" && grep -q "^SSH:" "$ST/screen.txt" && grep -q "^Tailscale:" "$ST/screen.txt"'
+
+# the Updates screen
+new_world 96; publish 1.0.0
+KPS_NOW=2000000 sh "$KPS_HOME/stackctl.sh" updates > "$W/u1.txt"
+check "screen updates: a first check says something changed, what was installed, and what is installed now" 'grep -q "^Updates: something changed" "$W/u1.txt" && grep -q "inkaway: installed 1.0.0" "$W/u1.txt" && grep -q "^  inkaway 1.0.0" "$W/u1.txt" && grep -q "^---$" "$W/u1.txt" && cmp -s "$W/u1.txt" "$ST/screen.txt"'
+KPS_NOW=2000100 sh "$KPS_HOME/stackctl.sh" updates > "$W/u2.txt"
+check "screen updates: a second check with nothing new says you are up to date and still lists what is installed" 'grep -q "^Updates: nothing new" "$W/u2.txt" && grep -q "^  inkaway 1.0.0" "$W/u2.txt"'
+publish 1.1.0; KPS_BATTERY=10 KPS_CHARGING=0 sh "$KPS_HOME/stackctl.sh" updates > "$W/u3.txt"
+check "screen updates: a check refused for low battery says it is not finished and why (not silent)" 'grep -q "^Updates: not finished" "$W/u3.txt" && grep -q "battery low" "$W/u3.txt" && grep -q "^  inkaway 1.0.0" "$W/u3.txt"'
+rm -f "$CH/manifest.txt"; KPS_NOW=2100000 sh "$KPS_HOME/stackctl.sh" updates > "$W/u4.txt"
+check "screen updates: an unreachable channel is shown as a problem, not as up to date" 'grep -q "^Updates: not finished" "$W/u4.txt" && grep -q "manifest fetch failed" "$W/u4.txt"'
 tsdown
 
 # 16 deploying over SSH (a fake ssh runs the remote command locally)
@@ -493,11 +514,13 @@ check "a config without [FeatureSettings] gets one" 'grep -q "^\[FeatureSettings
 new_world 17; K="$W/kobo"; mkdir -p "$K/.kobo"; echo x > "$K/.kobo/version"
 bash "$HERE/build/stage.sh" "$K" --pubkey "$T/pub.pem" >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
 NM="$K/.adds/nm/kobo-private-stack"
-check "the menu file has entries" '[ "$(grep -c ^menu_item "$NM")" -ge 4 ]'
+check "the menu has exactly SSH, Tailscale, Updates and KOReader, in that order" '[ "$(grep ^menu_item "$NM" | awk -F: "{print \$3}" | tr -d " " | tr "\n" ,)" = "SSH,Tailscale,Updates,KOReader," ]'
+check "every toggle is followed by a chained screen that shows state/screen.txt" '[ "$(grep -c "^  chain_success :cmd_output :" "$NM")" -eq 3 ] && [ "$(grep -c "state/screen.txt" "$NM")" -eq 3 ]'
 check "every menu line has exactly six colon-separated fields" '[ -z "$(grep ^menu_item "$NM" | awk -F: "NF != 6")" ]'
-check "every cmd_output timeout is within NickelMenu's limit (0 < ms < 10000)" '! grep "cmd_output" "$NM" | awk -F: "{ if (\$5 <= 0 || \$5 >= 10000) print }" | grep -q .'
+check "every chain line has exactly four colon-separated fields" '[ -z "$(grep chain_success "$NM" | awk -F: "NF != 4")" ]'
+check "every cmd_output timeout is within NickelMenu's limit (0 < ms < 10000) and the sleep before the cat fits inside it" '! grep chain_success "$NM" | awk -F: "{ split(\$4, a, \";\"); sub(/sleep /, \"\", a[1]); if (\$3 <= 0 || \$3 >= 10000 || a[1] * 1000 + 1500 > \$3) print }" | grep -q .'
 check "no label contains a colon" '! grep ^menu_item "$NM" | awk -F: "{print \$3}" | grep -q ":"'
-check "every menu line names a script that exists in device/" 'grep ^menu_item "$NM" | grep -o "kobo-private-stack/[a-z-]*\.sh" | sed "s#kobo-private-stack/##" | sort -u | while read f; do [ -f "$HERE/device/$f" ] || exit 1; done'
+check "every menu line names a script that exists in device/" 'grep -E "^menu_item|^  chain" "$NM" | grep -o "kobo-private-stack/[a-z-]*\.sh" | sed "s#kobo-private-stack/##" | sort -u | while read f; do [ -f "$HERE/device/$f" ] || exit 1; done'
 
 # 11a the preflight report writes, exits 0, and changes nothing else
 new_world 15; before=$(find "$KPS_ONBOARD" -type f | sort | tr '\n' ' ')

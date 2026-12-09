@@ -36,11 +36,17 @@ SOCK="$TS_RUN/tailscaled.sock"; PIDF="$TS_RUN/tailscaled.pid"
 # Where the node's private state lives. It must be OFF the USB-readable partition, must survive a reboot
 # (so not memory-backed), and must really accept writes: the first device had a /var/lib that took a few
 # bytes and then refused the state file ("no space left on device") although / had hundreds of MB free.
-# Candidates are tried with a real 2 MB write. A folder that already holds a node's state wins.
-TS_CANDIDATES="${KPS_TS_CANDIDATES:-$(kps_conf TS_STATE "") /var/lib/tailscale /usr/local/lib/tailscale /etc/tailscale}"
+# Candidates are tried with a real 2 MB write. A folder that already holds a node's state wins, but only if it is
+# itself a lasting place: on the first device /var/lib is a 16 KB memory-backed filesystem that a failed start had
+# already left a stub state file in.
+TS_CANDIDATES="${KPS_TS_CANDIDATES:-$(kps_conf TS_STATE "") /usr/local/lib/tailscale /etc/tailscale /var/lib/tailscale}"
 fs_of() { _mp=$(df -P "$1" 2>/dev/null | tail -n 1 | awk '{print $6}'); awk -v p="$_mp" '$2==p{t=$3} END{print t}' /proc/mounts 2>/dev/null; }
 pick_state_dir() {
-    for d in $TS_CANDIDATES; do [ -f "$d/tailscaled.state" ] && { echo "$d"; return 0; }; done
+    for d in $TS_CANDIDATES; do
+        if [ -f "$d/tailscaled.state" ]; then
+            case "$(fs_of "$d")" in tmpfs|ramfs) ;; *) echo "$d"; return 0 ;; esac
+        fi
+    done
     for d in $TS_CANDIDATES; do
         mkdir -p "$d" 2>/dev/null || { kps_log "tailscale: state folder $d: cannot create"; continue; }
         case "$(fs_of "$d")" in tmpfs|ramfs) kps_log "tailscale: state folder $d: memory-backed, skipped"; continue ;; esac

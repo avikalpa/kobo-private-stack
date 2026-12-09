@@ -1,6 +1,6 @@
 #!/bin/bash
 # Deploy the device scripts to a Kobo over SSH, so no USB cable is needed. Open the window first on the Kobo:
-# NickelMenu > "Stack - SSH" (15 minutes, key login only).
+# NickelMenu > "SSH" (four hours by default, key login only).
 #
 #   build/push.sh [HOST]            copy device/ and verify every file by SHA-256   (HOST default: kobo)
 #   build/push.sh --verify [HOST]   only compare checksums
