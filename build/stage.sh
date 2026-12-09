@@ -85,8 +85,8 @@ menu_item :main :Stack - check for updates :cmd_spawn :quiet:/bin/sh /mnt/onboar
 menu_item :main :Stack - preflight report :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/preflight.sh
 menu_item :main :Stack - Tailscale on :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/tsctl.sh on
 menu_item :main :Stack - Tailscale off :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-private-stack/tsctl.sh off
-menu_item :main :Stack - Tailscale status :cmd_output :20000:/bin/sh /mnt/onboard/.adds/kobo-private-stack/tsctl.sh status
-menu_item :main :Stack - status :cmd_output :20000:cat /mnt/onboard/.adds/kobo-private-stack/state/status.txt
+menu_item :main :Stack - Tailscale status :cmd_output :5000:/bin/sh /mnt/onboard/.adds/kobo-private-stack/tsctl.sh status
+menu_item :main :Stack - status :cmd_output :5000:cat /mnt/onboard/.adds/kobo-private-stack/state/status.txt
 NM
 # the older direct KOReader entry would show twice
 rm -f "$K/.adds/nm/koreader"

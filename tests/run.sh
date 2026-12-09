@@ -347,6 +347,7 @@ bash "$HERE/build/stage.sh" "$K" --pubkey "$T/pub.pem" >/dev/null; rm -f "$K/.ko
 NM="$K/.adds/nm/kobo-private-stack"
 check "the menu file has entries" '[ "$(grep -c ^menu_item "$NM")" -ge 4 ]'
 check "every menu line has exactly six colon-separated fields" '[ -z "$(grep ^menu_item "$NM" | awk -F: "NF != 6")" ]'
+check "every cmd_output timeout is within NickelMenu's limit (0 < ms < 10000)" '! grep "cmd_output" "$NM" | awk -F: "{ if (\$5 <= 0 || \$5 >= 10000) print }" | grep -q .'
 check "no label contains a colon" '! grep ^menu_item "$NM" | awk -F: "{print \$3}" | grep -q ":"'
 check "every menu line names a script that exists in device/" 'grep ^menu_item "$NM" | grep -o "kobo-private-stack/[a-z-]*\.sh" | sed "s#kobo-private-stack/##" | sort -u | while read f; do [ -f "$HERE/device/$f" ] || exit 1; done'
 
