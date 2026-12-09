@@ -22,7 +22,7 @@ DIR=${KPS_TSCTL_DIR:-$(cd "$(dirname "$0")" && pwd)}
 . "$DIR/lib.sh"
 
 TS_HOME="$KPS_HOME/ts"
-TS_STATE="${KPS_TS_STATE:-/var/lib/tailscale}"     # system partition: the node key must not sit where USB can read it
+TS_STATE="${KPS_TS_STATE:-}"                       # chosen by pick_state_dir unless a test fixes it; never the USB-readable partition
 TS_RUN="${KPS_TS_RUN:-/var/run/tailscale}"
 HOSTS="${KPS_HOSTS:-/etc/hosts}"
 TS_LOG="${KPS_TS_LOG:-/tmp/tailscaled.log}"        # tmpfs: no flash wear, not visible over USB
@@ -31,6 +31,26 @@ HB="# kobo-private-stack begin"; HE="# kobo-private-stack end"
 # so without a bundle it cannot verify the login server and never registers. KOReader ships one.
 CA_BUNDLE="${KPS_CA_BUNDLE:-$(kps_conf CA_BUNDLE "$KPS_ONBOARD/.adds/koreader/data/ca-bundle.crt")}"   # update.conf CA_BUNDLE= overrides
 SOCK="$TS_RUN/tailscaled.sock"; PIDF="$TS_RUN/tailscaled.pid"
+
+
+# Where the node's private state lives. It must be OFF the USB-readable partition, must survive a reboot
+# (so not memory-backed), and must really accept writes: the first device had a /var/lib that took a few
+# bytes and then refused the state file ("no space left on device") although / had hundreds of MB free.
+# Candidates are tried with a real 2 MB write. A folder that already holds a node's state wins.
+TS_CANDIDATES="${KPS_TS_CANDIDATES:-$(kps_conf TS_STATE "") /var/lib/tailscale /usr/local/lib/tailscale /etc/tailscale}"
+fs_of() { _mp=$(df -P "$1" 2>/dev/null | tail -n 1 | awk '{print $6}'); awk -v p="$_mp" '$2==p{t=$3} END{print t}' /proc/mounts 2>/dev/null; }
+pick_state_dir() {
+    for d in $TS_CANDIDATES; do [ -f "$d/tailscaled.state" ] && { echo "$d"; return 0; }; done
+    for d in $TS_CANDIDATES; do
+        mkdir -p "$d" 2>/dev/null || { kps_log "tailscale: state folder $d: cannot create"; continue; }
+        case "$(fs_of "$d")" in tmpfs|ramfs) kps_log "tailscale: state folder $d: memory-backed, skipped"; continue ;; esac
+        if dd if=/dev/zero of="$d/.probe" bs=1024 count=2048 2>/dev/null && sync && rm -f "$d/.probe"; then
+            echo "$d"; return 0
+        fi
+        rm -f "$d/.probe"; kps_log "tailscale: state folder $d: a 2 MB write failed, skipped"
+    done
+    return 1
+}
 
 # BusyBox ash treats `kill -0 ""` as "signal my own process group" and succeeds, so only a number is ever signalled
 ts_pid() { _tp=$(cat "$PIDF" 2>/dev/null); case "$_tp" in ""|*[!0-9]*) return 1 ;; esac; echo "$_tp"; }
@@ -64,12 +84,16 @@ start_ts() {
     _acc=$1
     [ -x "$TS_HOME/tailscaled" ] && [ -x "$TS_HOME/tailscale" ] || { kps_log "tailscale: binaries not installed"; return 1; }
     if [ ! -s "$CA_BUNDLE" ]; then kps_log "tailscale: no certificate bundle at $CA_BUNDLE, cannot verify the login server"; return 1; fi
+    if [ -z "$TS_STATE" ]; then
+        TS_STATE=$(pick_state_dir) || { kps_log "tailscale: no folder on the system partition accepts the node's state"; return 1; }
+        kps_log "tailscale: node state in $TS_STATE"
+    fi
     mkdir -p "$TS_STATE" "$TS_RUN"; chmod 700 "$TS_STATE"
     kps_now > "$STATE/ts-starting"          # if this device hangs, the next run sees this and stops trying
     sync                                    # the marker must reach the disk BEFORE anything that could hang
     kps_log "tailscale: starting the daemon (charging=$(kps_charging && echo yes || echo no), battery=$(kps_battery)%)"
     : > "$TS_LOG"
-    SSL_CERT_FILE="$CA_BUNDLE" SSL_CERT_DIR=/nonexistent TS_NO_LOGS_NO_SUPPORT=true nohup "$TS_HOME/tailscaled" --state="$TS_STATE/tailscaled.state" \
+    SSL_CERT_FILE="$CA_BUNDLE" SSL_CERT_DIR=/nonexistent TS_NO_LOGS_NO_SUPPORT=true nohup "$TS_HOME/tailscaled" --statedir="$TS_STATE" --state="$TS_STATE/tailscaled.state" \
         --socket="$SOCK" --tun=tailscale0 >> "$TS_LOG" 2>&1 &
     echo $! > "$PIDF"
     i=0; while [ $i -lt 20 ] && [ ! -e "$SOCK" ]; do sleep 1; i=$((i + 1)); done
@@ -88,15 +112,21 @@ start_ts() {
         rm -f "$KPS_HOME/tailscale-authkey.txt"
         kps_log "tailscale: sign-in key moved to the system partition"
     fi
-    set -- up --accept-dns=false --netfilter-mode=off --shields-up --reset --hostname="$(kps_conf TS_HOSTNAME kobo)"
+    sh_up=true; [ -e "$STATE/ssh-until" ] && sh_up=false     # an open SSH window needs incoming connections
+    set -- up --accept-dns=false --netfilter-mode=off --shields-up="$sh_up" --reset --hostname="$(kps_conf TS_HOSTNAME kobo)"
     [ "$_acc" = 1 ] && set -- "$@" --accept-routes
     [ -f "$TS_STATE/authkey" ] && set -- "$@" --auth-key="file:$TS_STATE/authkey"
     kps_log "tailscale: running up (accept-routes=$_acc, key=$([ -f "$TS_STATE/authkey" ] && echo yes || echo no))"
     if timeout 90 "$TS_HOME/tailscale" --socket="$SOCK" "$@" >/dev/null 2>"$STATE/ts-up.err"; then
-        rm -f "$TS_STATE/authkey" "$STATE/ts-starting" "$STATE/ts-up.err"
-        hosts_add
-        kps_log "tailscale: up (accept-routes=$_acc)"
-        return 0
+        for d in $TS_CANDIDATES "$TS_STATE"; do rm -f "$d/authkey"; done
+        rm -f "$STATE/ts-starting" "$STATE/ts-up.err"
+        if ts_running; then
+            hosts_add
+            kps_log "tailscale: up (accept-routes=$_acc)"
+            return 0
+        fi
+        kps_log "tailscale: stopped while it was starting; nothing left behind"
+        return 1
     fi
     kps_log "tailscale: up failed: $(tail -n 3 "$STATE/ts-up.err" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
     tail -n 8 "$TS_LOG" 2>/dev/null | while read -r l; do kps_log "tailscaled: $l"; done
@@ -169,6 +199,9 @@ case "${1:-}" in
     auto-up|auto-down|on|off|reset) ;;
     *) echo "usage: tsctl.sh auto-up|auto-down|on [--force]|off|status|reset" >&2; exit 2 ;;
 esac
+# A stop must always be able to interrupt a start that is still waiting for the network, so it takes no lock:
+# the start then sees its daemon gone and cleans up after itself.
+if [ "$1" = off ]; then stop_ts; echo "stopped"; exit 0; fi
 kps_lock tslock || exit 0
 trap 'kps_unlock tslock' EXIT INT TERM
 rc=0

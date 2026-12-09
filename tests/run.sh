@@ -252,6 +252,24 @@ ts auto-up
 check "default bundle is KOReader's data/ca-bundle.crt" 'grep -q "SSL_CERT_FILE=$KPS_ONBOARD/.adds/koreader/data/ca-bundle.crt" "$TW/tailscaled.env"'
 tsdown
 
+# 14e the state folder is chosen by a real write test, never memory-backed, never assumed
+ts_world 70; unset KPS_TS_STATE
+GOOD="$HOME/.cache/kps-test-$$-good"; mkdir -p "$HOME/.cache"
+export KPS_TS_CANDIDATES="/proc/no/such/place /dev/shm/kps-test-$$ $GOOD"
+KPS_CHARGING=1 ts on
+check "state folder: unusable and memory-backed candidates are skipped, the first real one is used" '[ -e "$GOOD/tailscaled.state" ] || [ -d "$GOOD" ]; grep -q "node state in $GOOD" "$ST/log.txt" && grep -q "memory-backed, skipped" "$ST/log.txt" && grep -q "cannot create" "$ST/log.txt"'
+check "state folder: the daemon is told to use it" 'grep -q -- "--statedir=$GOOD" "$TW/tailscaled.args"'
+check "state folder: the memory-backed folder was not used for state" '[ ! -e "/dev/shm/kps-test-$$/tailscaled.state" ]'
+tsdown; rmdir "/dev/shm/kps-test-$$" 2>/dev/null
+ts_world 71; unset KPS_TS_STATE; export KPS_TS_CANDIDATES="/proc/no/such/place $GOOD $GOOD-other"; mkdir -p "$GOOD-other"; : > "$GOOD-other/tailscaled.state"
+KPS_CHARGING=1 ts on
+check "state folder: a folder that already holds a node's state wins" 'grep -q "node state in $GOOD-other" "$ST/log.txt" || grep -q -- "--statedir=$GOOD-other" "$TW/tailscaled.args"'
+tsdown
+ts_world 72; unset KPS_TS_STATE; export KPS_TS_CANDIDATES="$GOOD"
+( ulimit -f 100; KPS_CHARGING=1 sh "$KPS_HOME/tsctl.sh" on ) >/dev/null 2>&1
+check "state folder: a folder that refuses a 2 MB write is skipped, and with none left nothing starts" '[ ! -e "$TW/tailscaled.args" ] && grep -q "2 MB write failed" "$ST/log.txt" && grep -q "no folder on the system partition accepts" "$ST/log.txt" && [ ! -e "$ST/ts-starting" ]'
+unset KPS_TS_CANDIDATES; rm -rf "$GOOD" "$GOOD-other"
+
 # 14c at home: nothing starts; a tailnet address in the home range does not count as home
 ts_world 52
 printf 'wlan0 192.168.2.31\n' > "$KPS_IP_ADDRS"; ts auto-up
@@ -323,6 +341,109 @@ bash "$HERE/build/make-channel.sh" --name big --version 2 --dest .adds/kobo-priv
     --external-url "file://$CH/pkg-2.tgz" --external-sha256 "$sum" --external-top pkg_2 >/dev/null
 KPS_NOW=1000000 upd
 check "needs_home: HOME_SUBNETS unset counts as not at home" '[ ! -e "$KPS_HOME/ts/bin" ]'
+
+# 15 the SSH window and the three menu screens (stub dropbear; nothing real is started)
+ssh_world() {
+    ts_world "$1"
+    KD="$W/onboard/.adds/koreader"; mkdir -p "$KD/settings/SSH"
+    export KPS_KOREADER_DIR="$KD" KPS_SSH_PID="$W/dropbear.pid" KPS_TOGGLE_WAIT=1
+    cat > "$KD/dropbear" <<'STUB'
+#!/bin/sh
+echo "$@" > "$KPS_STUBDIR/dropbear.args"; pwd > "$KPS_STUBDIR/dropbear.cwd"
+pidf=; while [ $# -gt 0 ]; do case "$1" in -P) pidf=$2; shift 2 ;; *) shift ;; esac; done
+nohup sleep 601 >/dev/null 2>&1 &
+echo $! > "$pidf"
+STUB
+    chmod +x "$KD/dropbear"
+    ssh() { sh "$KPS_HOME/sshctl.sh" "$@"; SSH_RC=$?; }
+}
+sshdown() { sh "$KPS_HOME/sshctl.sh" off >/dev/null 2>&1; pkill -fx 'sleep 601' 2>/dev/null; }
+
+ssh_world 80; ssh on
+check "ssh: without an authorized key it refuses to start and says why" '[ "$SSH_RC" -ne 0 ] && [ ! -e "$TW/dropbear.args" ] && grep -q "no authorized key" "$ST/log.txt"'
+ssh_world 81; echo "ssh-ed25519 AAAAFAKE test" > "$KD/settings/SSH/authorized_keys"; : > "$W/addrs"; ssh on
+check "ssh: without a Wi-Fi address it refuses" '[ "$SSH_RC" -ne 0 ] && [ ! -e "$TW/dropbear.args" ]'
+ssh_world 82; echo "ssh-ed25519 AAAAFAKE test" > "$KD/settings/SSH/authorized_keys"
+KPS_NOW=1000000 ssh on >"$W/out.txt" 2>&1
+check "ssh: starts with key login only (-s), host keys on demand (-R), the configured port" '( a=" $(cat $TW/dropbear.args) "; case "$a" in *" -s "*) ;; *) exit 1 ;; esac; case "$a" in *" -R "*) ;; *) exit 1 ;; esac; case "$a" in *" -p 2222 "*) ;; *) exit 1 ;; esac )'
+check "ssh: it never offers a password login (no -n, no -g...)" '! grep -q -- "-n" "$TW/dropbear.args" && ! grep -q -- "-g" "$TW/dropbear.args"'
+check "ssh: dropbear runs from KOReader's folder so its relative key path works" '[ "$(cat $TW/dropbear.cwd)" = "$KD" ]'
+check "ssh: the window is 15 minutes by default and the screen tells how to connect" '[ "$(cat $ST/ssh-until)" = 1000900 ] && grep -q "ON, 15 min left. ssh -p 2222 root@192.168.9.40" "$W/out.txt"'
+KPS_NOW=1000500 ssh expire
+check "ssh: before the time is up the window stays open" 'alive "$KPS_SSH_PID"'
+KPS_NOW=1000901 ssh expire
+check "ssh: when the time is up it closes by itself" '! alive "$KPS_SSH_PID" && [ ! -e "$ST/ssh-until" ]'
+sshdown
+ssh_world 83; echo "ssh-ed25519 AAAAFAKE test" > "$KD/settings/SSH/authorized_keys"
+KPS_NOW=1000000 ssh on >/dev/null 2>&1; KPS_NOW=1000600 ssh on 15 >/dev/null 2>&1
+KPS_NOW=1001000 ssh expire
+check "ssh: opening it again extends the window; an older timer cannot close the newer window" 'alive "$KPS_SSH_PID" && [ "$(cat $ST/ssh-until)" = 1001500 ]'
+sh "$KPS_HOME/modules.d/70-ssh.sh" down
+check "ssh: the Wi-Fi-down module closes it" '! alive "$KPS_SSH_PID"'
+sh "$KPS_HOME/modules.d/70-ssh.sh" up
+check "ssh: the Wi-Fi-up module never opens it" '! alive "$KPS_SSH_PID"'
+sshdown
+
+# the SSH window and Tailscale: incoming connections are allowed only while the window is open
+ssh_world 89; echo "ssh-ed25519 AAAAFAKE test" > "$KD/settings/SSH/authorized_keys"
+KPS_CHARGING=1 sh "$KPS_HOME/tsctl.sh" on >/dev/null 2>&1; rm -f "$TW/tailscale.args"
+cat > "$KPS_HOME/ts/tailscale" <<'STUB'
+#!/bin/sh
+echo "$@" >> "$KPS_STUBDIR/tailscale.calls"
+exit 0
+STUB
+KPS_NOW=1000000 ssh on >/dev/null 2>&1
+check "ssh+tailscale: opening the window lifts shields-up on a running daemon" 'grep -q "set --shields-up=false" "$TW/tailscale.calls"'
+sh "$KPS_HOME/sshctl.sh" off >/dev/null 2>&1
+check "ssh+tailscale: closing the window puts shields-up back" 'tail -n 1 "$TW/tailscale.calls" | grep -q "set --shields-up=true"'
+tsdown; sshdown
+ssh_world 90; echo "ssh-ed25519 AAAAFAKE test" > "$KD/settings/SSH/authorized_keys"
+KPS_NOW=1000000 ssh on >/dev/null 2>&1; KPS_CHARGING=1 sh "$KPS_HOME/tsctl.sh" on >/dev/null 2>&1
+check "ssh+tailscale: a start while the window is open comes up with shields-up off" 'grep -q -- "--shields-up=false" "$TW/tailscale.args"'
+tsdown; sshdown
+
+# the menu screens
+ssh_world 84; echo "ssh-ed25519 AAAAFAKE test" > "$KD/settings/SSH/authorized_keys"
+sh "$KPS_HOME/stackctl.sh" ssh > "$W/s1.txt"; 
+check "screen ssh: the first tap opens the window" 'alive "$KPS_SSH_PID" && grep -q "ON" "$W/s1.txt"'
+sh "$KPS_HOME/stackctl.sh" ssh > "$W/s2.txt"
+check "screen ssh: the second tap closes it" '! alive "$KPS_SSH_PID" && grep -q "SSH: off" "$W/s2.txt"'
+sshdown
+ssh_world 85; KPS_BATTERY=84 KPS_CHARGING=0 sh "$KPS_HOME/stackctl.sh" status > "$W/st.txt"
+check "screen status: battery, Wi-Fi, location, Tailscale, SSH and installed versions" 'for k in "Battery 84%" "Wi-Fi: 192.168.9.40" "Where: away from home" "Tailscale: off" "SSH: off" "Installed:"; do grep -q "$k" "$W/st.txt" || exit 1; done'
+check "screen status: short enough for a dialog" '[ "$(wc -l < $W/st.txt)" -le 9 ]'
+ssh_world 86; KPS_CHARGING=1 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t1.txt"
+i=0; while [ $i -lt 10 ] && ! alive "$KPS_TS_RUN/tailscaled.pid"; do sleep 1; i=$((i + 1)); done
+check "screen tailscale: the first tap starts it (the answer says it is starting or up)" 'alive "$KPS_TS_RUN/tailscaled.pid" && grep -q -i -E "starting|up" "$W/t1.txt"'
+i=0; while [ $i -lt 10 ] && ! grep -q "tailscale: up" "$ST/log.txt"; do sleep 1; i=$((i + 1)); done
+sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t2.txt"
+i=0; while [ $i -lt 15 ] && alive "$KPS_TS_RUN/tailscaled.pid"; do sleep 1; i=$((i + 1)); done
+check "screen tailscale: the second tap stops it" '! alive "$KPS_TS_RUN/tailscaled.pid" && grep -q "stopping" "$W/t2.txt"'
+ssh_world 88; KPS_CHARGING=1 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t4.txt"
+sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t5.txt"
+i=0; while [ $i -lt 15 ] && alive "$KPS_TS_RUN/tailscaled.pid"; do sleep 1; i=$((i + 1)); done; sleep 2
+check "screen tailscale: a second tap while it is still starting really stops it, and leaves no hosts entry" '! alive "$KPS_TS_RUN/tailscaled.pid" && ! grep -q "lib.example.test" "$KPS_HOSTS"'
+ssh_world 87; KPS_BATTERY=20 KPS_CHARGING=0 sh "$KPS_HOME/stackctl.sh" tailscale > "$W/t3.txt"
+check "screen tailscale: a refusal is shown on screen (not silent)" 'grep -q "refusing" "$W/t3.txt" && [ ! -e "$TW/tailscaled.args" ]'
+tsdown
+
+# 16 deploying over SSH (a fake ssh runs the remote command locally)
+new_world 95
+cat > "$T/fakessh" <<'STUB'
+#!/bin/sh
+shift   # the host name
+exec sh -c "$1"
+STUB
+chmod +x "$T/fakessh"
+RH="$W/remote/kobo-private-stack"; mkdir -p "$RH/state" "$RH/ts"; echo "SOURCE=mine" > "$RH/update.conf"; echo keepme > "$RH/state/log.txt"; echo big > "$RH/ts/tailscaled"; echo pub > "$RH/pubkey.pem"
+KPS_SSH="$T/fakessh" KPS_REMOTE_HOME="$RH" bash "$HERE/build/push.sh" kobo > "$W/push.out" 2>&1; PRC=$?
+check "push: copies the scripts and reports them identical" '[ "$PRC" -eq 0 ] && grep -q "files identical" "$W/push.out" && cmp -s "$HERE/device/tsctl.sh" "$RH/tsctl.sh" && cmp -s "$HERE/device/stackctl.sh" "$RH/stackctl.sh"'
+check "push: never touches the device's own files" '[ "$(cat $RH/update.conf)" = "SOURCE=mine" ] && [ "$(cat $RH/state/log.txt)" = keepme ] && [ "$(cat $RH/ts/tailscaled)" = big ] && [ "$(cat $RH/pubkey.pem)" = pub ]'
+echo "tampered" >> "$RH/tsctl.sh"
+KPS_SSH="$T/fakessh" KPS_REMOTE_HOME="$RH" bash "$HERE/build/push.sh" --verify kobo > "$W/push2.out" 2>&1; PRC2=$?
+check "push --verify: a changed file on the device is reported and the exit status is non-zero" '[ "$PRC2" -ne 0 ] && grep -q "VERIFY FAILED" "$W/push2.out"'
+KPS_SSH="$T/fakessh" KPS_REMOTE_HOME="$RH" bash "$HERE/build/push.sh" kobo > "$W/push3.out" 2>&1
+check "push: a second push repairs the changed file" 'cmp -s "$HERE/device/tsctl.sh" "$RH/tsctl.sh"'
 
 # 13 signatures: the transport is not trusted, the manifest must verify against the pinned key
 new_world 22; publish 1.0

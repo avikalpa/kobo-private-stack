@@ -73,6 +73,11 @@ have() { command -v "$1" >/dev/null 2>&1 && echo "yes  $1 ($(command -v "$1"))" 
     echo "tun device mode: $(ls -l /dev/net/tun 2>&1 | awk '{print $1, $3}')"
     echo "== space"
     df -h / /mnt/onboard /tmp 2>&1
+    echo "== where Tailscale could keep its state (free space and filesystem)"
+    for d in /var/lib /var /usr/local /etc /var/lib/tailscale; do
+        [ -d "$d" ] && echo "$d: $(df -P "$d" 2>/dev/null | tail -n 1 | awk '{print $1, "avail=" $4 "K", "mount=" $6}')"
+    done
+    grep -E ' (/var|/var/lib|/usr|/usr/local|/etc) ' /proc/mounts
     echo "== mounts (noexec matters for scripts and binaries)"
     grep -E ' (/|/mnt/onboard|/tmp) ' /proc/mounts
     echo "== power"
