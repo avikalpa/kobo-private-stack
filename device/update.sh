@@ -188,6 +188,7 @@ if [ -f "$pub" ]; then
     have=$(cat "$STATE/serial" 2>/dev/null || echo 0)
     [ "$serial" -ge "$have" ] || refuse "older than one already accepted (replay)"
     echo "$serial" > "$STATE/serial"
+    kps_log "manifest signature verified (serial $serial)"
 elif [ "$(kps_conf ALLOW_UNSIGNED 0)" != 1 ]; then
     refuse "no pubkey.pem on this device, so nothing can be verified (stage.sh installs it)"
 fi
@@ -202,5 +203,6 @@ done
 apply_all_pending
 mv "$m" "$STATE/manifest.txt"
 kps_now > "$STATE/last-ok"
+kps_log "check finished"
 write_status
 exit 0

@@ -158,6 +158,7 @@ check "a failing wget installs nothing and records a failure" '[ -z "$(installed
 new_world 22; publish 1.0
 KPS_NOW=1000000 upd
 check "a signed manifest installs" '[ "$(installed)" = "version 1.0" ] && [ -f "$ST/serial" ]'
+check "and the log records the verification and the end of the check" 'grep -q "signature verified" "$ST/log.txt" && grep -q "check finished" "$ST/log.txt"'
 new_world 23; publish 1.0; sed -i 's/inkaway.version=1.0/inkaway.version=6.6/' "$CH/manifest.txt"
 KPS_NOW=1000000 upd
 check "a manifest changed after signing is refused" '[ -z "$(installed)" ] && grep -q "signature does not verify" "$ST/log.txt"'
