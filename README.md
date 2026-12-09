@@ -7,7 +7,7 @@ It is the device side of a private stack: calibre, [Calibre-Web NG](https://gith
 [Ink Away](https://github.com/EmirErtorer/ink-away.koplugin) handwriting sync, and (planned) an on-demand
 Tailscale connection for reaching your library away from home.
 
-> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 164 checks, each safety guard
+> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 166 checks, each safety guard
 > mutation-checked) and **on one device**: a Kobo Libra Colour (N428) on firmware 4.46.23852. There the
 > Wi-Fi trigger fired, the updater downloaded a component over https with the Kobo's own `wget` (the
 > device has no `curl`), verified its SHA-256, unpacked it with BusyBox `tar` and installed it. That

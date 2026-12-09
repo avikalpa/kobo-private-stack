@@ -28,10 +28,24 @@ ts_shields() {
 }
 
 ssh_pid() { _sp=$(cat "$SSH_PIDF" 2>/dev/null); case "$_sp" in ""|*[!0-9]*) return 1 ;; esac; echo "$_sp"; }
-ssh_running() { _sr=$(ssh_pid) && kill -0 "$_sr" 2>/dev/null; }
+
+# KOReader's own "SSH server" switch starts the same dropbear on the same port but keeps its own pid file, so
+# each switch alone would misread the other's server as "off". Any dropbear serving our port counts as SSH.
+# (KPS_PROC replaces /proc in tests.)
+other_ssh_pids() {
+    for _d in "${KPS_PROC:-/proc}"/[0-9]*; do
+        _c=$(tr '\0' ' ' < "$_d/cmdline" 2>/dev/null) || continue
+        case "$_c" in *dropbear*" -p $SSH_PORT"*|*dropbear*" -p$SSH_PORT"*) kill -0 "${_d##*/}" 2>/dev/null && echo "${_d##*/}" ;; esac
+    done
+}
+ssh_running() {
+    _sr=$(ssh_pid) && kill -0 "$_sr" 2>/dev/null && return 0
+    [ -n "$(other_ssh_pids)" ]
+}
 
 ssh_stop() {
-    if ssh_running; then kill "$(ssh_pid)" 2>/dev/null; fi
+    _own=$(ssh_pid) && kill "$_own" 2>/dev/null
+    for _o in $(other_ssh_pids); do kill "$_o" 2>/dev/null; done
     rm -f "$SSH_PIDF" "$SSH_UNTIL"
     ts_shields true
     kps_log "ssh: window closed"

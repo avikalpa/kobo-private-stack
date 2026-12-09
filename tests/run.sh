@@ -354,7 +354,7 @@ check "needs_home: HOME_SUBNETS unset counts as not at home" '[ ! -e "$KPS_HOME/
 ssh_world() {
     ts_world "$1"
     KD="$W/onboard/.adds/koreader"; mkdir -p "$KD/settings/SSH"
-    export KPS_KOREADER_DIR="$KD" KPS_SSH_PID="$W/dropbear.pid" KPS_TOGGLE_WAIT=1 KPS_SKIP_PORT_CHECK=1
+    export KPS_KOREADER_DIR="$KD" KPS_SSH_PID="$W/dropbear.pid" KPS_TOGGLE_WAIT=1 KPS_SKIP_PORT_CHECK=1 KPS_PROC="$W/noproc"; mkdir -p "$W/noproc"
     cat > "$KD/dropbear" <<'STUB'
 #!/bin/sh
 echo "$@" > "$KPS_STUBDIR/dropbear.args"; pwd > "$KPS_STUBDIR/dropbear.cwd"
@@ -391,6 +391,16 @@ check "ssh: the Wi-Fi-down module closes it" '! alive "$KPS_SSH_PID"'
 sh "$KPS_HOME/modules.d/70-ssh.sh" up
 check "ssh: the Wi-Fi-up module never opens it" '! alive "$KPS_SSH_PID"'
 sshdown
+
+# KOReader's own SSH switch starts the same server on the same port with its own pid file
+ssh_world 91; echo "ssh-ed25519 AAAAFAKE test" > "$KD/settings/SSH/authorized_keys"
+mkdir -p "$W/proc"; nohup sleep 602 >/dev/null 2>&1 & kp=$!
+mkdir -p "$W/proc/$kp"; printf '%s\0' ./dropbear -E -R -p 2222 -P /tmp/dropbear_koreader.pid > "$W/proc/$kp/cmdline"
+export KPS_PROC="$W/proc"
+sh "$KPS_HOME/stackctl.sh" ssh > "$W/k1.txt"
+check "ssh: a server started from KOReader's own switch counts as ON, and one tap turns it off" '[ "$(head -n 1 $W/k1.txt)" = "SSH is OFF" ] && ! alive "$kp"'
+check "ssh: ...and that tap does not start a second server" '[ ! -e "$TW/dropbear.args" ]'
+kill "$kp" 2>/dev/null; export KPS_PROC="$W/noproc"; sshdown
 
 # the SSH window and Tailscale: incoming connections are allowed only while the window is open
 ssh_world 89; echo "ssh-ed25519 AAAAFAKE test" > "$KD/settings/SSH/authorized_keys"
