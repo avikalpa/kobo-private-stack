@@ -158,7 +158,7 @@ if [ "$PENDING_ONLY" = 1 ]; then
     apply_all_pending; write_status; exit 0
 fi
 
-is_due || exit 0
+is_due || { kps_log "update: not due yet"; exit 0; }
 battery_ok || { kps_log "skipped: battery low"; exit 0; }
 
 src=$(kps_conf SOURCE "")

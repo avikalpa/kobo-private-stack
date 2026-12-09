@@ -10,7 +10,9 @@ Tailscale connection for reaching your library away from home.
 > **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 45 checks, each safety guard
 > mutation-checked) and **on one device**: a Kobo Libra Colour (N428) on firmware 4.46.23852. On that
 > device the Wi-Fi trigger fired, the updater downloaded a component over https with the Kobo's own
-> `curl`, verified its SHA-256, unpacked it with BusyBox `tar` and installed it. Not yet tested: the
+> `wget` (the device has no `curl`), verified its SHA-256, unpacked it with BusyBox `tar` and installed it. Not yet established: **whether that `wget` checks the server's certificate** (`preflight` has a
+> probe for it; until it says so, treat https here as hiding the traffic, not as proof of who the
+> server is, and rely on the manifest checksum and a source you control). Not yet tested: the
 > next update after a first install, a firmware update's effect on the trigger, other models and
 > battery cost (unmeasured).
 

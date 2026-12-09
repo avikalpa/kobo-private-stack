@@ -25,17 +25,33 @@ kps_conf() {
     if [ -n "$v" ]; then echo "$v"; else echo "$2"; fi
 }
 
-# kps_fetch URL DEST: https only (file:// is allowed for the tests).
+# kps_fetch URL DEST: https only (file:// is allowed for the tests). The Kobo has no curl, so
+# BusyBox/GNU wget is the real path; KPS_FETCHER=wget|curl forces one and KPS_WGET names the wget to run (tests).
+# Variables here are prefixed _k: this runs inside callers that use short names like f and n.
 kps_fetch() {
     case "$1" in
         https://*|file://*) ;;
         *) kps_log "refusing non-https url"; return 1 ;;
     esac
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsS --proto '=https,file' --max-time 180 --retry 2 -o "$2" "$1"
-    else
-        wget -q -T 120 -O "$2" "$1"
+    _kf=${KPS_FETCHER:-}
+    if [ -z "$_kf" ]; then
+        if command -v curl >/dev/null 2>&1; then _kf=curl; else _kf=wget; fi
     fi
+    if [ "$_kf" = curl ]; then
+        curl -fsS --proto '=https,file' --max-time 180 --retry 2 -o "$2" "$1"
+        return $?
+    fi
+    # wget: refuse an https -> http redirect where the build can say so, and try twice
+    _kx=""
+    _kw=${KPS_WGET:-wget}
+    "$_kw" --help 2>&1 | grep -q -- '--https-only' && _kx="--https-only"
+    _kn=0
+    while [ $_kn -lt 2 ]; do
+        # shellcheck disable=SC2086
+        "$_kw" -q -T 120 $_kx -O "$2" "$1" && return 0
+        rm -f "$2"; _kn=$((_kn + 1)); sleep 3
+    done
+    return 1
 }
 
 kps_sha256() { sha256sum "$1" | cut -d' ' -f1; }

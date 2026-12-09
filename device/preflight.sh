@@ -25,7 +25,26 @@ have() { command -v "$1" >/dev/null 2>&1 && echo "yes  $1 ($(command -v "$1"))" 
     fi
     echo "== network tools"
     for t in curl wget tar sha256sum ip ifconfig iptables ps pgrep nohup timeout zcat unzip openssl busybox; do have "$t"; done
-    echo "https via curl: $(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://raw.githubusercontent.com/ 2>&1 | tail -c 80)"
+    echo "== https client"
+    ls -l "$(command -v wget)" 2>&1
+    wget --version 2>&1 | head -1
+    wget --help 2>&1 | head -2
+    echo "ca files: $(ls /etc/ssl/certs 2>/dev/null | wc -l)"
+    openssl version 2>&1
+    if [ -z "${KPS_NO_NET:-}" ]; then
+        URL=https://raw.githubusercontent.com/avikalpa/kobo-private-stack/main/README.md
+        wget -q -T 20 -O /dev/null "$URL" > "$STATE/probe.txt" 2>&1; rc=$?
+        tail -n 2 "$STATE/probe.txt"
+        echo "https fetch works: rc=$rc"
+        # With NO trusted certificate authorities a client that checks certificates MUST fail. If this
+        # succeeds, the client is not checking, and https only hides the traffic from onlookers.
+        wget -q -T 20 -O /dev/null --ca-certificate=/dev/null --ca-directory=/nonexistent "$URL" > "$STATE/probe.txt" 2>&1; rc=$?
+        tail -n 2 "$STATE/probe.txt"
+        rm -f "$STATE/probe.txt"
+        echo "no-CA fetch: rc=$rc (0 = NOT checking certificates; non-zero with a certificate message = checking; non-zero with an unknown-option message = cannot tell)"
+    else
+        echo "network probes skipped"
+    fi
     echo "== space"
     df -h / /mnt/onboard /tmp 2>&1
     echo "== mounts (noexec matters for scripts and binaries)"

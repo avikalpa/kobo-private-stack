@@ -125,6 +125,30 @@ new_world 12; publish 1.0; mkdir -p "$ST/lock"; echo $$ > "$ST/lock/pid"
 KPS_NOW=1000000 upd
 check "a live lock stops a second run" '[ -z "$(installed)" ]'
 
+# 12 the wget path (the Kobo has no curl): a stub wget that understands -q -T N -O FILE URL
+mkdir -p "$T/bin"; cat > "$T/bin/wget" <<'STUB'
+#!/bin/sh
+# minimal stand-in for BusyBox wget: wget -q -T N [--https-only] -O dest url ; file:// only
+dest=; url=
+while [ $# -gt 0 ]; do case "$1" in -O) dest=$2; shift 2 ;; -T) shift 2 ;; -q|--https-only) shift ;; --help) echo "BusyBox wget: no https-only"; exit 0 ;; *) url=$1; shift ;; esac; done
+cp "${url#file://}" "$dest"
+STUB
+chmod +x "$T/bin/wget"
+new_world 18; publish 1.0
+KPS_FETCHER=wget KPS_WGET="$T/bin/wget" KPS_NOW=1000000 upd
+check "the wget path installs a component" '[ "$(installed)" = "version 1.0" ]'
+check "and exits 0" '[ "$UPD_RC" -eq 0 ]'
+new_world 19; publish 1.0
+printf 'SOURCE=http://example.invalid/m.txt\n' > "$KPS_HOME/update.conf"
+KPS_FETCHER=wget KPS_WGET="$T/bin/wget" KPS_NOW=1000000 upd
+check "http is refused on the wget path too" '[ -z "$(installed)" ] && grep -q "non-https" "$ST/log.txt"'
+new_world 20; publish 1.0; KPS_NOW=1000000 upd; KPS_NOW=1000100 upd
+check "a run that is not due says so in the log" 'grep -q "not due yet" "$ST/log.txt"'
+echo "--- the wget path must really use wget: a broken wget must fail the install"
+new_world 21; publish 1.0; printf '#!/bin/sh\nexit 1\n' > "$T/bin/wget-broken"; chmod +x "$T/bin/wget-broken"
+KPS_FETCHER=wget KPS_WGET="$T/bin/wget-broken" KPS_NOW=1000000 upd
+check "a failing wget installs nothing and records a failure" '[ -z "$(installed)" ] && [ -f "$ST/last-fail" ]'
+
 # 11b the hidden-folder setting: added once, never duplicated, backed up; sideloaded mode on request
 new_world 16; K="$W/kobo"; mkdir -p "$K/.kobo/Kobo"; echo "N0,4.9.77,4.46.23852" > "$K/.kobo/version"
 printf '[ApplicationPreferences]\nCurrentLocale=en\n\n[FeatureSettings]\nAcceptPreviewUpgrades=true\n' > "$K/.kobo/Kobo/Kobo eReader.conf"
@@ -152,7 +176,7 @@ check "every menu line names a script that exists in device/" 'grep ^menu_item "
 
 # 11a the preflight report writes, exits 0, and changes nothing else
 new_world 15; before=$(find "$KPS_ONBOARD" -type f | sort | tr '\n' ' ')
-sh "$HERE/device/preflight.sh"; rc=$?
+KPS_NO_NET=1 sh "$HERE/device/preflight.sh"; rc=$?
 check "preflight exits 0" '[ "$rc" -eq 0 ]'
 check "preflight report has its sections" 'grep -q "== tunnel device" "$ST/preflight.txt" && grep -q "== network tools" "$ST/preflight.txt" && grep -q "== space" "$ST/preflight.txt"'
 after=$(find "$KPS_ONBOARD" -type f ! -name preflight.txt ! -name log.txt | sort | tr '\n' ' ')
