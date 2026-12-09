@@ -76,16 +76,49 @@ kps_koreader_running() {
     ps w 2>/dev/null | grep -q '[r]eader\.lua'
 }
 
-# One run at a time. A lock whose process is gone is taken over.
+# One run at a time, per name (default "lock"). A lock whose process is gone is taken over.
 kps_lock() {
+    _kl="$STATE/${1:-lock}"
     mkdir -p "$STATE"
-    if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; return 0; fi
-    p=$(cat "$STATE/lock/pid" 2>/dev/null)
-    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then return 1; fi
-    rm -rf "$STATE/lock"
-    mkdir "$STATE/lock" 2>/dev/null && echo $$ > "$STATE/lock/pid"
+    if mkdir "$_kl" 2>/dev/null; then echo $$ > "$_kl/pid"; return 0; fi
+    _kp=$(cat "$_kl/pid" 2>/dev/null)
+    if [ -n "$_kp" ] && kill -0 "$_kp" 2>/dev/null; then return 1; fi
+    rm -rf "$_kl"
+    mkdir "$_kl" 2>/dev/null && echo $$ > "$_kl/pid"
 }
-kps_unlock() { rm -rf "$STATE/lock"; }
+kps_unlock() { rm -rf "$STATE/${1:-lock}"; }
 
 # kps_mget FILE KEY: first KEY=value line, without a trailing CR.
 kps_mget() { grep -m1 "^$2=" "$1" | cut -d= -f2- | tr -d '\r'; }
+
+IPC="${KPS_IP:-ip}"                                 # tests replace it: they must never touch a real interface
+
+octet() { echo "$1" | cut -d. -f"$2"; }
+
+# in_subnet IP CIDR, using only small integers (a 32-bit shell cannot hold 2^32)
+in_subnet() {
+    _ip=$1; _base=${2%/*}; _bits=${2#*/}
+    _i=1
+    while [ $_i -le 4 ]; do
+        _rem=$((_bits - 8 * (_i - 1)))
+        if [ $_rem -ge 8 ]; then _m=255; elif [ $_rem -le 0 ]; then _m=0; else _m=$(( (255 << (8 - _rem)) & 255 )); fi
+        [ $(( $(octet "$_ip" $_i) & _m )) -eq $(( $(octet "$_base" $_i) & _m )) ] || return 1
+        _i=$((_i + 1))
+    done
+    return 0
+}
+
+# lines "IFACE ADDR" for IPv4 addresses, without loopback and the tailnet interface
+local_addrs() {
+    if [ -n "${KPS_IP_ADDRS:-}" ]; then grep -v -E '^(lo|tailscale0) ' "$KPS_IP_ADDRS"; return; fi
+    $IPC -4 -o addr show 2>/dev/null | awk '{split($4,a,"/"); print $2, a[1]}' | grep -v -E '^(lo|tailscale0) '
+}
+
+at_home() {
+    subs=$(kps_conf HOME_SUBNETS "")
+    [ -n "$subs" ] || return 2
+    for cidr in $(echo "$subs" | tr ',' ' '); do
+        local_addrs | while read -r _if _a; do in_subnet "$_a" "$cidr" && echo yes; done | grep -q yes && return 0
+    done
+    return 1
+}

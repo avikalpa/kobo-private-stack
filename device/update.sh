@@ -17,7 +17,10 @@
 #   inkaway.size=<bytes>
 #   inkaway.dest=.adds/koreader/plugins      (below the user partition, inside .adds/)
 #   inkaway.top=ink-away.koplugin            (the one folder the archive holds)
+#   inkaway.alias=ts                         (optional: install that folder under this name, so a
+#                                             versioned folder name never piles up old copies)
 #   inkaway.needs_koreader_stopped=1
+#   inkaway.needs_home=1                     (optional: a large download, fetched only at home; needs HOME_SUBNETS)
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 . "$DIR/lib.sh"
@@ -81,7 +84,9 @@ apply_pending() {
     [ -d "$p/tree" ] || return 1
     ver=$(cat "$p/version"); top=$(cat "$p/top"); dest=$(cat "$p/dest")
     valid_name "$n" && valid_top "$top" && valid_dest "$dest" || return 1
-    target="$KPS_ONBOARD/$dest/$top"
+    alias=$(cat "$p/alias" 2>/dev/null)
+    if [ -n "$alias" ]; then valid_top "$alias" || return 1; else alias=$top; fi
+    target="$KPS_ONBOARD/$dest/$alias"
     mkdir -p "$KPS_ONBOARD/$dest" "$STATE/prev" "$STATE/installed"
     rm -rf "$STATE/prev/$n"
     if [ -e "$target" ]; then mv "$target" "$STATE/prev/$n" || return 1; fi
@@ -110,6 +115,11 @@ stage_component() {
     [ "$have" = "$ver" ] && return 0
     [ "$(cat "$STATE/pending/$n/version" 2>/dev/null)" = "$ver" ] && return 0
 
+    # a large download waits until the Kobo is on the home network: no hotspot data, no surprise
+    if [ "$(kps_mget "$m" "$n.needs_home")" = 1 ]; then
+        at_home || { kps_log "$n: $ver deferred until the Kobo is at home (large download)"; return 0; }
+    fi
+
     mkdir -p "$STATE/dl"
     f="$STATE/dl/$n.tgz"; rm -f "$f"
     kps_fetch "$url" "$f" || { kps_log "$n: download failed"; return 1; }
@@ -121,6 +131,8 @@ stage_component() {
     tar -xzf "$f" -C "$STATE/pending/$n/tree" || { kps_log "$n: unpack failed"; rm -rf "$STATE/pending/$n"; return 1; }
     [ -d "$STATE/pending/$n/tree/$top" ] || { kps_log "$n: archive lacks $top"; rm -rf "$STATE/pending/$n"; return 1; }
     echo "$ver" > "$STATE/pending/$n/version"; echo "$top" > "$STATE/pending/$n/top"; echo "$dest" > "$STATE/pending/$n/dest"
+    al=$(kps_mget "$m" "$n.alias")
+    if [ -n "$al" ]; then valid_top "$al" || { kps_log "$n: bad alias"; rm -rf "$STATE/pending/$n"; return 1; }; echo "$al" > "$STATE/pending/$n/alias"; fi
     [ "$(kps_mget "$m" "$n.needs_koreader_stopped")" = 1 ] && : > "$STATE/pending/$n/needs-stop"
     rm -f "$f"
     kps_log "$n: $ver downloaded and verified"

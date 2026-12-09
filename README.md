@@ -7,7 +7,7 @@ It is the device side of a private stack: calibre, [Calibre-Web NG](https://gith
 [Ink Away](https://github.com/EmirErtorer/ink-away.koplugin) handwriting sync, and (planned) an on-demand
 Tailscale connection for reaching your library away from home.
 
-> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 62 checks, each safety guard
+> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 108 checks, each safety guard
 > mutation-checked) and **on one device**: a Kobo Libra Colour (N428) on firmware 4.46.23852. There the
 > Wi-Fi trigger fired, the updater downloaded a component over https with the Kobo's own `wget` (the
 > device has no `curl`), verified its SHA-256, unpacked it with BusyBox `tar` and installed it. That
@@ -90,6 +90,53 @@ Requires NickelMenu. `device/preflight.sh` (menu entry "Stack - preflight report
 of what the device offers (kernel, tunnel device, tools, https, space) to `state/preflight.txt`; read
 it over USB. `device/remove.sh` removes the rule, the folder and the menu entry; the udev
 rule's name lives in one place (`device/names.sh`) so install and removal cannot disagree.
+
+## Tailscale on demand (module `60-tailscale`)
+
+> **Status: sandbox-tested only. It has not run on a Kobo.** The device report shows the pieces are
+> there (kernel 4.9 with `CONFIG_TUN=y`, `/dev/net/tun`, no firewall tool needed), but some Kobo
+> models have hung when a tunnel device is created, and this one is unproven. The first start is
+> manual, while charging, on purpose.
+
+Reaching a library that is not on the public internet from outside the home network. Design rules,
+in order of importance:
+
+1. **Battery first.** The daemon is not resident. It runs only while the Wi-Fi is up **and** the Kobo
+   is away from home, and `wifi-down.sh` (a second udev rule) stops it when the interface goes away.
+2. **Home-aware.** If a non-Tailscale interface holds an address in `HOME_SUBNETS`, the Kobo is at
+   home and nothing starts. With `HOME_SUBNETS` unset the module does nothing at all.
+3. **Kernel tunnel only.** Ink Away refuses to run behind an HTTP proxy, so userspace mode is
+   unusable. The client runs with `--accept-dns=false --netfilter-mode=off --shields-up --reset`, plus
+   `--accept-routes` only when known to be away; routes are never accepted at home (that would pull
+   the home network's own traffic into the tunnel). Vendor logging is off (`TS_NO_LOGS_NO_SUPPORT`).
+4. **Secrets stay off the USB-readable partition.** State and the sign-in key live on the system
+   partition (mode 0700). A one-time key dropped as `tailscale-authkey.txt` is moved there and passed
+   as `--auth-key=file:...`, never on a command line. Overwriting the dropped file is best effort on
+   flash, so use a **single-use key that expires** and, on the tailnet, a tag whose access rule allows
+   only the library's address and port.
+5. **A guard against a restart loop.** A start writes `state/ts-starting` and removes it on success. If
+   a later run finds it, the device hung or rebooted mid-start: automatic start is disabled until
+   `tsctl.sh reset`.
+6. **A hosts entry.** While up, `/etc/hosts` maps the library's name to its home address
+   (marker-delimited; removed on stop), so the same HTTPS name works at home and away.
+
+The program files are the vendor's own static ARM build: the signed manifest pins the SHA-256 of
+Tailscale's published download (nothing is re-hosted), `needs_home=1` defers the 37 MB download until
+the Kobo is on the home network, and `alias=ts` keeps one folder instead of a pile of old versions.
+
+Configure in `update.conf` (private to you; none of it belongs in a repository):
+
+```
+TAILSCALE=1                       # opt in to automatic start (default 0)
+HOME_SUBNETS=192.168.1.0/24       # where "home" is (comma or space separated CIDRs)
+LIBRARY_HOST=library.example.org
+LIBRARY_IP=192.168.1.20
+TS_HOSTNAME=kobo
+MIN_BATTERY_TS=30
+```
+
+By hand (menu entries "Stack - Tailscale on / off / status", or `tsctl.sh on [--force] | off | status
+| reset`): `on` refuses unless charging, and at home it starts without accepting routes.
 
 ## Make your own channel
 

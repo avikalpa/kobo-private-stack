@@ -5,3 +5,7 @@ KOReader plugin, version 4.7.0 (MIT, Copyright (c) 2026 Emir Devlet Ertörer), w
 sync provider added. The licence and notices ship inside the archive (`ink-away.koplugin/LICENSE`,
 `NOTICE.md`). The provider and patch come from
 [calibre-web-ng](https://github.com/avikalpa/calibre-web-ng/tree/main/integrations/ink-away).
+
+The Tailscale component is not redistributed here: the manifest points at the vendor's own
+download of the [Tailscale](https://tailscale.com) static ARM build (BSD-3-Clause) and pins its
+SHA-256.

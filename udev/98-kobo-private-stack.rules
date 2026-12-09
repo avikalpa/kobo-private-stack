@@ -1,3 +1,4 @@
-# When the Wi-Fi interface appears, run the stack's hook. It returns at once and
-# does its work in the background. (The file name is the one in device/names.sh.)
+# When the Wi-Fi interface appears or goes away, run the stack's hooks. Each returns at once or does
+# its work quickly. (The file name is the one in device/names.sh.)
 ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan*", RUN+="/bin/sh /mnt/onboard/.adds/kobo-private-stack/wifi-up.sh"
+ACTION=="remove", SUBSYSTEM=="net", KERNEL=="wlan*", RUN+="/bin/sh /mnt/onboard/.adds/kobo-private-stack/wifi-down.sh"

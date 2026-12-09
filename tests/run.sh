@@ -5,7 +5,10 @@
 set -u
 # the BUILDER runs on a computer (GNU tar, bash); the DEVICE scripts under test run in the shell you choose
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d)
+# stub daemons must never outlive a run, even a failing one
+cleanup() { for f in "$T"/w*/run/tailscaled.pid; do [ -f "$f" ] && { p=$(cat "$f"); case "$p" in ""|*[!0-9]*) ;; *) kill "$p" 2>/dev/null ;; esac; }; done; rm -rf "$T"; }
+trap cleanup EXIT
 # a throwaway signing key for the channel under test (the real one never appears here)
 openssl ecparam -name prime256v1 -genkey -noout -out "$T/key.pem" 2>/dev/null
 openssl ec -in "$T/key.pem" -pubout -out "$T/pub.pem" 2>/dev/null
@@ -153,6 +156,146 @@ echo "--- the wget path must really use wget: a broken wget must fail the instal
 new_world 21; publish 1.0; printf '#!/bin/sh\nexit 1\n' > "$T/bin/wget-broken"; chmod +x "$T/bin/wget-broken"
 KPS_FETCHER=wget KPS_WGET="$T/bin/wget-broken" KPS_NOW=1000000 upd
 check "a failing wget installs nothing and records a failure" '[ -z "$(installed)" ] && [ -f "$ST/last-fail" ]'
+
+# 12b alias: a versioned top folder installs under a fixed name and old copies do not pile up
+new_world 40; mkdir -p "$T/up/pkg_1.0" "$T/up/pkg_1.1"; echo one > "$T/up/pkg_1.0/bin"; echo two > "$T/up/pkg_1.1/bin"
+/usr/bin/tar -czf "$CH/pkg-1.0.tgz" -C "$T/up" pkg_1.0; /usr/bin/tar -czf "$CH/pkg-1.1.tgz" -C "$T/up" pkg_1.1
+for v in 1.0 1.1; do
+  sum=$(sha256sum "$CH/pkg-$v.tgz" | cut -d' ' -f1); sz=$(wc -c < "$CH/pkg-$v.tgz")
+  bash "$HERE/build/make-channel.sh" --name tool --version $v --dest .adds/kobo-private-stack --out "$CH" --key "$T/key.pem" --alias ts \
+      --external-url "file://$CH/pkg-$v.tgz" --external-sha256 "$sum" --external-size "$sz" --external-top "pkg_$v" >/dev/null
+  KPS_NOW=$((1000000 + $(echo $v | tr -d .) * 100000)) upd
+done
+check "alias: installs under the fixed name" '[ "$(cat $KPS_HOME/ts/bin)" = two ] && [ ! -e "$KPS_HOME/pkg_1.1" ] && [ ! -e "$KPS_HOME/pkg_1.0" ]'
+check "alias: the previous version is kept for rollback" '[ "$(cat $ST/prev/tool/bin)" = one ]'
+check "an external archive is not copied into the channel" '[ ! -e "$CH/tool-1.1.tar.gz" ] && grep -q "^tool.url=file://" "$CH/manifest.txt"'
+sed -i 's/^tool.alias=.*/tool.alias=..\/etc/' "$CH/manifest.txt"; resign
+new_world 41; mkdir -p "$T/up2/pkg_9"; echo x > "$T/up2/pkg_9/bin"; /usr/bin/tar -czf "$CH/pkg-9.tgz" -C "$T/up2" pkg_9
+sum=$(sha256sum "$CH/pkg-9.tgz" | cut -d' ' -f1)
+bash "$HERE/build/make-channel.sh" --name tool --version 9 --dest .adds/kobo-private-stack --out "$CH" --key "$T/key.pem" --alias "../evil" --external-url "file://$CH/pkg-9.tgz" --external-sha256 "$sum" --external-top pkg_9 >/dev/null
+KPS_NOW=1000000 upd
+check "a bad alias is refused" '[ ! -e "$KPS_HOME/../evil" ] && grep -q "bad alias" "$ST/log.txt"'
+
+# 14 Tailscale on demand (stub daemon and client; the real ip command is replaced, never touched)
+alive() { _p=$(cat "$1" 2>/dev/null); case "$_p" in ""|*[!0-9]*) return 1 ;; esac; kill -0 "$_p" 2>/dev/null; }
+ts_world() {
+    new_world "$1"
+    TW="$W/ts"; mkdir -p "$TW" "$KPS_HOME/ts" "$W/rootfs"
+    export KPS_STUBDIR="$TW" KPS_TS_STATE="$W/rootfs/var/lib/tailscale" KPS_TS_RUN="$W/run" KPS_HOSTS="$W/hosts" KPS_TS_LOG="$W/tailscaled.log" KPS_IP_ADDRS="$W/addrs" KPS_IP="$TW/ip"
+    printf '#!/bin/sh\nexit 0\n' > "$TW/ip"; chmod +x "$TW/ip"
+    cat > "$KPS_HOME/ts/tailscaled" <<'STUB'
+#!/bin/sh
+echo "$@" > "$KPS_STUBDIR/tailscaled.args"
+env | grep -E '^TS_' > "$KPS_STUBDIR/tailscaled.env"
+for a in "$@"; do case $a in --socket=*) touch "${a#--socket=}" ;; esac; done
+exec sleep 600
+STUB
+    cat > "$KPS_HOME/ts/tailscale" <<'STUB'
+#!/bin/sh
+case " $* " in
+  *" up "*) echo "$@" > "$KPS_STUBDIR/tailscale.args"; [ -n "${KPS_TS_UP_RC:-}" ] && { echo "login failed" >&2; exit "$KPS_TS_UP_RC"; }; exit 0 ;;
+  *" ip "*) echo 100.64.0.9 ;;
+  *) echo "kobo  100.64.0.9  online" ;;
+esac
+STUB
+    chmod +x "$KPS_HOME/ts/tailscaled" "$KPS_HOME/ts/tailscale"
+    printf 'TAILSCALE=1\nHOME_SUBNETS=192.168.0.0/22\nLIBRARY_HOST=lib.example.test\nLIBRARY_IP=192.168.0.50\nTS_HOSTNAME=kobo-test\n' >> "$KPS_HOME/update.conf"
+    printf '127.0.0.1 localhost\n10.0.0.9 other.example.test\n' > "$KPS_HOSTS"
+    printf 'wlan0 192.168.9.40\n' > "$KPS_IP_ADDRS"          # away by default
+    ts() { sh "$KPS_HOME/tsctl.sh" "$@"; TS_RC=$?; }
+    tsdown() { sh "$KPS_HOME/tsctl.sh" off >/dev/null 2>&1; }
+}
+
+# 14a subnet arithmetic, including the edges of a /22 and a prefix that is not a multiple of eight
+insub() { ( KPS_TSCTL_LIB=1 KPS_TSCTL_DIR="$KPS_HOME"; . "$KPS_HOME/tsctl.sh"; in_subnet "$1" "$2" ); }
+ts_world 50
+check "in_subnet: first address of the /22" 'insub 192.168.0.1 192.168.0.0/22'
+check "in_subnet: last address of the /22 (192.168.3.254)" 'insub 192.168.3.254 192.168.0.0/22'
+check "in_subnet: first address past the /22 is outside" '! insub 192.168.4.1 192.168.0.0/22'
+check "in_subnet: another private range is outside" '! insub 10.0.0.5 192.168.0.0/22'
+check "in_subnet: a /24" 'insub 192.168.1.77 192.168.1.0/24 && ! insub 192.168.2.77 192.168.1.0/24'
+check "in_subnet: a /20 (not a multiple of eight)" 'insub 10.1.15.200 10.1.0.0/20 && ! insub 10.1.16.1 10.1.0.0/20'
+check "in_subnet: a /32 and a /0" 'insub 1.2.3.4 1.2.3.4/32 && ! insub 1.2.3.5 1.2.3.4/32 && insub 9.9.9.9 0.0.0.0/0'
+
+# 14b away: starts the daemon with the exact flags, accepts routes, writes the hosts entry, keeps secrets out
+ts_world 51
+KEYV="tskey-auth-TESTVALUE-123456"; printf '%s\n' "$KEYV" > "$KPS_HOME/tailscale-authkey.txt"
+ts auto-up
+check "away: the daemon runs" 'alive "$KPS_TS_RUN/tailscaled.pid"'
+check "away: kernel tunnel, state on the system path, no proxy" 'grep -q -- "--tun=tailscale0" "$TW/tailscaled.args" && grep -q -- "--state=$KPS_TS_STATE/" "$TW/tailscaled.args" && ! grep -q -i proxy "$TW/tailscaled.args"'
+check "away: vendor logging switched off" 'grep -q "TS_NO_LOGS_NO_SUPPORT=true" "$TW/tailscaled.env"'
+check "away: client flags are the approved ones" '( for f in --accept-dns=false --netfilter-mode=off --shields-up --accept-routes --hostname=kobo-test; do grep -q -- "$f" "$TW/tailscale.args" || exit 1; done )'
+check "away: the key is passed as a file, never as text" 'grep -q -- "--auth-key=file:$KPS_TS_STATE/authkey" "$TW/tailscale.args" && ! grep -rq "$KEYV" "$TW" "$ST" "$KPS_HOME/update.conf"'
+check "away: the key file on the user partition is gone" '[ ! -e "$KPS_HOME/tailscale-authkey.txt" ]'
+check "away: the key is removed from the system partition after sign-in" '[ ! -e "$KPS_TS_STATE/authkey" ]'
+check "away: the state folder is private" '[ "$(stat -c %a "$KPS_TS_STATE")" = 700 ]'
+check "away: the library name is mapped, other lines kept" 'grep -q "^192.168.0.50 lib.example.test" "$KPS_HOSTS" && grep -q "^10.0.0.9 other.example.test" "$KPS_HOSTS" && grep -q "^127.0.0.1 localhost" "$KPS_HOSTS"'
+check "away: the start guard is cleared after success" '[ ! -e "$ST/ts-starting" ]'
+ts auto-up; ts auto-up
+check "away: running again does not duplicate the hosts block" '[ "$(grep -c "begin" "$KPS_HOSTS")" -eq 1 ]'
+ts auto-down
+check "down: the daemon is gone" '! alive "$KPS_TS_RUN/tailscaled.pid"'
+check "down: the hosts entry is removed, others kept" '! grep -q "lib.example.test" "$KPS_HOSTS" && grep -q "other.example.test" "$KPS_HOSTS"'
+
+# 14c at home: nothing starts; a tailnet address in the home range does not count as home
+ts_world 52
+printf 'wlan0 192.168.2.31\n' > "$KPS_IP_ADDRS"; ts auto-up
+check "home: the daemon does not start" '[ ! -e "$TW/tailscaled.args" ] && grep -q "at home, stays off" "$ST/log.txt"'
+check "home: the hosts file is untouched" '! grep -q "lib.example.test" "$KPS_HOSTS"'
+ts_world 53
+printf 'tailscale0 192.168.1.5\nwlan0 172.20.10.4\n' > "$KPS_IP_ADDRS"; ts auto-up
+check "a tailnet interface holding a home-range address is not 'home'" '[ -e "$TW/tailscaled.args" ]'
+tsdown
+ts_world 54
+printf 'wlan0 192.168.2.31\n' > "$KPS_IP_ADDRS"; ts on
+check "manual start at home refuses without charging" '[ "$TS_RC" -ne 0 ] && [ ! -e "$TW/tailscaled.args" ]'
+KPS_CHARGING=1 ts on
+check "manual start at home works when charging and does NOT accept routes" '[ -e "$TW/tailscale.args" ] && ! grep -q -- "--accept-routes" "$TW/tailscale.args"'
+tsdown
+
+# 14d opt-in, safety guards
+ts_world 55; printf 'TAILSCALE=0\n' >> "$KPS_HOME/update.conf"; sed -i 's/^TAILSCALE=1$//' "$KPS_HOME/update.conf"
+ts auto-up
+check "not opted in: nothing starts" '[ ! -e "$TW/tailscaled.args" ]'
+ts_world 56; sed -i '/^HOME_SUBNETS=/d' "$KPS_HOME/update.conf"; ts auto-up
+check "HOME_SUBNETS unset: does nothing and says so" '[ ! -e "$TW/tailscaled.args" ] && grep -q "HOME_SUBNETS not set" "$ST/log.txt"'
+ts_world 57; KPS_BATTERY=10 KPS_CHARGING=0 ts auto-up
+check "low battery, not charging: automatic start is skipped" '[ ! -e "$TW/tailscaled.args" ] && grep -q "battery low" "$ST/log.txt"'
+ts_world 58; mkdir -p "$ST"; echo 1000 > "$ST/ts-starting"; ts auto-up
+check "an unfinished earlier start disables auto-start" '[ ! -e "$TW/tailscaled.args" ] && [ -e "$ST/ts-disabled" ] && grep -q "did not finish" "$ST/log.txt"'
+ts auto-up
+check "and it stays disabled on the next run" '[ ! -e "$TW/tailscaled.args" ]'
+ts reset; ts auto-up
+check "reset clears the guard and the next run starts" '[ -e "$TW/tailscaled.args" ]'
+tsdown
+ts_world 59; KPS_TS_UP_RC=1 ts auto-up
+check "a failed sign-in stops the daemon, adds no hosts entry, leaves no guard" '! alive "$KPS_TS_RUN/tailscaled.pid" && ! grep -q "lib.example.test" "$KPS_HOSTS" && [ ! -e "$ST/ts-starting" ] && grep -q "up failed" "$ST/log.txt"'
+ts_world 60; rm "$KPS_HOME/ts/tailscaled"; ts auto-up
+check "missing binaries: logged, nothing breaks" 'grep -q "binaries not installed" "$ST/log.txt"'
+ts_world 61; ts auto-up; ts status >/dev/null
+check "status reports running, location and version" 'grep -q "daemon: running" "$ST/ts-status.txt" && grep -q "location: away" "$ST/ts-status.txt"'
+tsdown
+ts_world 62; sh "$KPS_HOME/wifi-down.sh"
+check "the Wi-Fi-down hook runs and exits 0 with nothing running" '[ $? -eq 0 ]'
+ts_world 63; ts auto-up; sh "$KPS_HOME/wifi-down.sh"
+check "the Wi-Fi-down hook stops the daemon" '! alive "$KPS_TS_RUN/tailscaled.pid"'
+# 12c a large component waits for home
+new_world 45; printf 'HOME_SUBNETS=192.168.0.0/22\n' >> "$KPS_HOME/update.conf"
+mkdir -p "$T/big/pkg_2"; echo big > "$T/big/pkg_2/bin"; /usr/bin/tar -czf "$CH/pkg-2.tgz" -C "$T/big" pkg_2
+sum=$(sha256sum "$CH/pkg-2.tgz" | cut -d' ' -f1)
+bash "$HERE/build/make-channel.sh" --name big --version 2 --dest .adds/kobo-private-stack --out "$CH" --key "$T/key.pem" --alias ts --needs-home \
+    --external-url "file://$CH/pkg-2.tgz" --external-sha256 "$sum" --external-top pkg_2 >/dev/null
+printf 'wlan0 172.20.10.4\n' > "$W/addrs"
+KPS_IP_ADDRS="$W/addrs" KPS_NOW=1000000 upd
+check "needs_home: away, the large download is deferred" '[ ! -e "$KPS_HOME/ts/bin" ] && grep -q "deferred until the Kobo is at home" "$ST/log.txt"'
+printf 'wlan0 192.168.2.31\n' > "$W/addrs"
+KPS_IP_ADDRS="$W/addrs" KPS_NOW=1100000 upd --force
+check "needs_home: at home, it installs" '[ "$(cat $KPS_HOME/ts/bin)" = big ]'
+new_world 46; mkdir -p "$T/big/pkg_2"
+bash "$HERE/build/make-channel.sh" --name big --version 2 --dest .adds/kobo-private-stack --out "$CH" --key "$T/key.pem" --alias ts --needs-home \
+    --external-url "file://$CH/pkg-2.tgz" --external-sha256 "$sum" --external-top pkg_2 >/dev/null
+KPS_NOW=1000000 upd
+check "needs_home: HOME_SUBNETS unset counts as not at home" '[ ! -e "$KPS_HOME/ts/bin" ]'
 
 # 13 signatures: the transport is not trusted, the manifest must verify against the pinned key
 new_world 22; publish 1.0
