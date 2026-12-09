@@ -125,6 +125,14 @@ new_world 12; publish 1.0; mkdir -p "$ST/lock"; echo $$ > "$ST/lock/pid"
 KPS_NOW=1000000 upd
 check "a live lock stops a second run" '[ -z "$(installed)" ]'
 
+# 11a the preflight report writes, exits 0, and changes nothing else
+new_world 15; before=$(find "$KPS_ONBOARD" -type f | sort | tr '\n' ' ')
+sh "$HERE/device/preflight.sh"; rc=$?
+check "preflight exits 0" '[ "$rc" -eq 0 ]'
+check "preflight report has its sections" 'grep -q "== tunnel device" "$ST/preflight.txt" && grep -q "== network tools" "$ST/preflight.txt" && grep -q "== space" "$ST/preflight.txt"'
+after=$(find "$KPS_ONBOARD" -type f ! -name preflight.txt ! -name log.txt | sort | tr '\n' ' ')
+check "preflight changes no other file" '[ "$before" = "$after" ]'
+
 # 11 install and removal agree on the names; stage.sh does not clobber a pending update
 new_world 14
 K="$W/kobo"; mkdir -p "$K/.kobo"; echo "N0,4.9.77,4.46.23852" > "$K/.kobo/version"

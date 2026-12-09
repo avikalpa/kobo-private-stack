@@ -1,0 +1,47 @@
+#!/bin/sh
+# Read-only report of what this Kobo offers, written to state/preflight.txt.
+# It changes nothing and starts nothing. It answers: does this device have the
+# tools the updater needs, and can it run a Tailscale tunnel at all?
+DIR=$(cd "$(dirname "$0")" && pwd)
+. "$DIR/lib.sh"
+mkdir -p "$STATE"
+OUT="$STATE/preflight.txt"
+
+have() { command -v "$1" >/dev/null 2>&1 && echo "yes  $1 ($(command -v "$1"))" || echo "NO   $1"; }
+
+{
+    echo "preflight $(date '+%Y-%m-%d %H:%M:%S')"
+    echo "== kernel and firmware"
+    uname -a
+    cat /mnt/onboard/.kobo/version 2>/dev/null | cut -d, -f2-
+    echo "== tunnel device"
+    ls -l /dev/net/tun 2>&1
+    grep -E '^(tun|wireguard)' /proc/modules 2>&1
+    ls /lib/modules/*/kernel/drivers/net 2>/dev/null | head -20
+    if [ -r /proc/config.gz ]; then
+        zcat /proc/config.gz 2>/dev/null | grep -E 'CONFIG_(TUN|WIREGUARD|NETFILTER|IP_ADVANCED_ROUTER|IP_MULTIPLE_TABLES|NF_TABLES)\b'
+    else
+        echo "no /proc/config.gz"
+    fi
+    echo "== network tools"
+    for t in curl wget tar sha256sum ip ifconfig iptables ps pgrep nohup timeout zcat unzip openssl busybox; do have "$t"; done
+    echo "https via curl: $(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://raw.githubusercontent.com/ 2>&1 | tail -c 80)"
+    echo "== space"
+    df -h / /mnt/onboard /tmp 2>&1
+    echo "== mounts (noexec matters for scripts and binaries)"
+    grep -E ' (/|/mnt/onboard|/tmp) ' /proc/mounts
+    echo "== power"
+    for d in /sys/class/power_supply/*; do
+        [ -d "$d" ] && echo "$(basename "$d") capacity=$(cat "$d/capacity" 2>/dev/null) status=$(cat "$d/status" 2>/dev/null)"
+    done
+    echo "== wifi interface (no names or keys)"
+    ip -br link 2>/dev/null | cut -d' ' -f1,2
+    echo "== clock"
+    date
+    echo "== running (names only)"
+    ps w 2>/dev/null | awk '{print $5}' | sort | uniq -c | sort -rn | head -15
+    echo "== udev rule installed"
+    for r in /etc/udev/rules.d/*stack*; do [ -e "$r" ] && ls -l "$r"; done
+} > "$OUT" 2>&1
+kps_log "preflight written"
+exit 0
