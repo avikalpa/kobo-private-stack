@@ -366,6 +366,12 @@ cp "$T/pub.pem" "$KPS_HOME/pubkey-real.pem"; openssl ecparam -name prime256v1 -g
 KPS_NO_NET=1 sh "$KPS_HOME/preflight.sh"
 check "selftest: the wrong public key is reported as FAIL" 'grep -q "SIGNATURE CHECK: FAIL" "$ST/preflight.txt"'
 
+# 11e the preflight reports the Tailscale programs by running them with --version
+new_world 24; mkdir -p "$KPS_HOME/ts"; printf '#!/bin/sh\necho "1.2.3 stub"\n' > "$KPS_HOME/ts/tailscale"; cp "$KPS_HOME/ts/tailscale" "$KPS_HOME/ts/tailscaled"; chmod +x "$KPS_HOME/ts/tailscale"
+KPS_NO_NET=1 sh "$KPS_HOME/preflight.sh"
+check "preflight: an executable program is run with --version" 'grep -q "tailscale: executable" "$ST/preflight.txt" && grep -q "rc=0 : 1.2.3 stub" "$ST/preflight.txt"'
+check "preflight: a program without the executable bit is reported as such" 'grep -q "tailscaled: NOT executable" "$ST/preflight.txt"'
+
 # 11 install and removal agree on the names; stage.sh does not clobber a pending update
 new_world 14
 K="$W/kobo"; mkdir -p "$K/.kobo"; echo "N0,4.9.77,4.46.23852" > "$K/.kobo/version"

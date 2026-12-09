@@ -57,6 +57,18 @@ have() { command -v "$1" >/dev/null 2>&1 && echo "yes  $1 ($(command -v "$1"))" 
     else
         echo "no selftest files or public key on this device"
     fi
+    echo "== tailscale programs (run with --version only: no tunnel is created)"
+    for b in tailscale tailscaled; do
+        if [ -e "$KPS_HOME/ts/$b" ]; then
+            if [ -x "$KPS_HOME/ts/$b" ]; then ex=executable; else ex="NOT executable"; fi
+            echo "$b: $ex; $(ls -l "$KPS_HOME/ts/$b" | awk '{print $1, $5}')"
+            timeout 20 "$KPS_HOME/ts/$b" --version > "$STATE/ver.txt" 2>&1; echo "  --version rc=$? : $(head -n 1 "$STATE/ver.txt" | cut -c1-60)"
+            rm -f "$STATE/ver.txt"
+        else
+            echo "$b: not installed"
+        fi
+    done
+    echo "tun device mode: $(ls -l /dev/net/tun 2>&1 | awk '{print $1, $3}')"
     echo "== space"
     df -h / /mnt/onboard /tmp 2>&1
     echo "== mounts (noexec matters for scripts and binaries)"
