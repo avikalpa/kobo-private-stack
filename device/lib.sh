@@ -115,8 +115,30 @@ local_addrs() {
     $IPC -4 -o addr show 2>/dev/null | awk '{split($4,a,"/"); print $2, a[1]}' | grep -v -E '^(lo|tailscale0) '
 }
 
+# The name of the Wi-Fi network the Kobo is joined to (empty when unknown). KOReader's own Kobo code asks
+# wpa_supplicant the same way. KPS_SSID overrides it for tests ("-" means "unknown").
+wifi_ssid() {
+    if [ -n "${KPS_SSID:-}" ]; then [ "$KPS_SSID" = "-" ] || echo "$KPS_SSID"; return 0; fi
+    command -v wpa_cli >/dev/null 2>&1 || return 0
+    timeout 3 wpa_cli -i "${KPS_WLAN:-wlan0}" status 2>/dev/null | sed -n 's/^ssid=//p' | head -n 1
+}
+
+# Home or away. With HOME_SSIDS set (comma separated network names), the network NAME decides, because a
+# private address range proves nothing: cafes, hotels and friends' routers reuse 192.168.0.x and 192.168.1.x.
+# The address range (HOME_SUBNETS) is then only a fallback for when the name cannot be read.
+# Returns 0 at home, 1 away, 2 unknown (nothing configured).
 at_home() {
+    ssids=$(kps_conf HOME_SSIDS "")
     subs=$(kps_conf HOME_SUBNETS "")
+    if [ -n "$ssids" ]; then
+        cur=$(wifi_ssid)
+        if [ -n "$cur" ]; then
+            old_ifs=$IFS; IFS=,
+            for n in $ssids; do IFS=$old_ifs; [ "$n" = "$cur" ] && return 0; IFS=,; done
+            IFS=$old_ifs
+            return 1
+        fi
+    fi
     [ -n "$subs" ] || return 2
     for cidr in $(echo "$subs" | tr ',' ' '); do
         local_addrs | while read -r _if _a; do in_subnet "$_a" "$cidr" && echo yes; done | grep -q yes && return 0

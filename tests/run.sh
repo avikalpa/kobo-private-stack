@@ -460,6 +460,18 @@ sh "$KPS_HOME/stackctl.sh" updates > "$W/u5.txt"
 check "screen updates: a tap while a check runs shows progress and starts no second check" 'head -n 1 "$W/u5.txt" | grep -q "^Checking for updates" && grep -q "Tap Updates again" "$W/u5.txt"'
 rm -f "$ST/upd-running"; unset KPS_UPDATES_FOREGROUND
 
+# home is decided by the Wi-Fi network name when one is configured; an address range alone is fooled by
+# any router that reuses the same private range
+new_world 97; printf 'wlan0 192.168.1.50\n' > "$W/addrs"; export KPS_IP_ADDRS="$W/addrs"
+printf 'HOME_SUBNETS=192.168.0.0/22\nHOME_SSIDS=Home Net,Home Net 5G\n' >> "$KPS_HOME/update.conf"
+r() { ( . "$KPS_HOME/lib.sh"; at_home; echo $? ); }
+check "home: a home network name means home (names may contain spaces; any listed name counts)" '[ "$(KPS_SSID="Home Net 5G" r)" = 0 ]'
+check "home: a strange network in the same address range is AWAY (the cafe case)" '[ "$(KPS_SSID="Cafe Guest" r)" = 1 ]'
+check "home: when the name cannot be read, the address range decides" '[ "$(KPS_SSID=- r)" = 0 ]'
+sed -i.bak '/^HOME_SSIDS=/d' "$KPS_HOME/update.conf"
+check "home: without HOME_SSIDS, the address range alone decides (as before)" '[ "$(KPS_SSID="Cafe Guest" r)" = 0 ]'
+unset KPS_IP_ADDRS
+
 # 16 deploying over SSH (a fake ssh runs the remote command locally)
 new_world 95
 cat > "$T/fakessh" <<'STUB'

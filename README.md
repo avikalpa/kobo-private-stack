@@ -7,7 +7,7 @@ It is the device side of a private stack: calibre, [Calibre-Web NG](https://gith
 [Ink Away](https://github.com/EmirErtorer/ink-away.koplugin) handwriting sync, and (planned) an on-demand
 Tailscale connection for reaching your library away from home.
 
-> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 160 checks, each safety guard
+> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 164 checks, each safety guard
 > mutation-checked) and **on one device**: a Kobo Libra Colour (N428) on firmware 4.46.23852. There the
 > Wi-Fi trigger fired, the updater downloaded a component over https with the Kobo's own `wget` (the
 > device has no `curl`), verified its SHA-256, unpacked it with BusyBox `tar` and installed it. That
@@ -148,8 +148,10 @@ in order of importance:
 
 1. **Battery first.** The daemon is not resident. It runs only while the Wi-Fi is up **and** the Kobo
    is away from home, and `wifi-down.sh` (a second udev rule) stops it when the interface goes away.
-2. **Home-aware.** If a non-Tailscale interface holds an address in `HOME_SUBNETS`, the Kobo is at
-   home and nothing starts. With `HOME_SUBNETS` unset the module does nothing at all.
+2. **Home-aware.** Home is recognised by the Wi-Fi network name (`HOME_SSIDS`, read with `wpa_cli` as
+   KOReader does), because an address range proves nothing: cafes and hotels reuse 192.168.0.x and 192.168.1.x.
+   When the name cannot be read, an address in `HOME_SUBNETS` decides. At home nothing starts; with neither
+   setting the module does nothing at all.
 3. **Certificates.** The Kobo has no system certificate store and the vendor program carries no root
    certificates of its own, so the daemon is pointed at a bundle with `SSL_CERT_FILE`: by default KOReader's
    `data/ca-bundle.crt`, or `CA_BUNDLE=` in `update.conf`. Without one it refuses to start and says so.
@@ -177,7 +179,8 @@ Configure in `update.conf` (private to you; none of it belongs in a repository):
 
 ```
 TAILSCALE=1                       # opt in to automatic start (default 0)
-HOME_SUBNETS=192.168.1.0/24       # where "home" is (comma or space separated CIDRs)
+HOME_SSIDS=My Home,My Home 5G     # the home Wi-Fi names (comma separated; spaces allowed)
+HOME_SUBNETS=192.168.1.0/24       # fallback when the name cannot be read (comma or space separated CIDRs)
 LIBRARY_HOST=library.example.org
 LIBRARY_IP=192.168.1.20
 TS_HOSTNAME=kobo
