@@ -200,7 +200,7 @@ esac
 STUB
     chmod +x "$KPS_HOME/ts/tailscaled" "$KPS_HOME/ts/tailscale"
     mkdir -p "$W/ca"; printf -- '-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----\n' > "$W/ca/bundle.crt"; export KPS_CA_BUNDLE="$W/ca/bundle.crt"
-    printf 'TAILSCALE=1\nHOME_SUBNETS=192.168.0.0/22\nLIBRARY_HOST=lib.example.test\nLIBRARY_IP=192.168.0.50\nTS_HOSTNAME=kobo-test\n' >> "$KPS_HOME/update.conf"
+    printf 'TAILSCALE=1\nHOME_SUBNETS=192.168.0.0/22\nLIBRARY_HOST=lib.example.test read.example.test\nLIBRARY_IP=192.168.0.50\nTS_HOSTNAME=kobo-test\n' >> "$KPS_HOME/update.conf"
     printf '127.0.0.1 localhost\n10.0.0.9 other.example.test\n' > "$KPS_HOSTS"
     printf 'wlan0 192.168.9.40\n' > "$KPS_IP_ADDRS"          # away by default
     ts() { sh "$KPS_HOME/tsctl.sh" "$@"; TS_RC=$?; }
@@ -230,13 +230,13 @@ check "away: the key is passed as a file, never as text" 'grep -q -- "--auth-key
 check "away: the key file on the user partition is gone" '[ ! -e "$KPS_HOME/tailscale-authkey.txt" ]'
 check "away: the key is removed from the system partition after sign-in" '[ ! -e "$KPS_TS_STATE/authkey" ]'
 check "away: the state folder is private" '[ "$(stat -c %a "$KPS_TS_STATE")" = 700 ]'
-check "away: the library name is mapped, other lines kept" 'grep -q "^192.168.0.50 lib.example.test" "$KPS_HOSTS" && grep -q "^10.0.0.9 other.example.test" "$KPS_HOSTS" && grep -q "^127.0.0.1 localhost" "$KPS_HOSTS"'
+check "away: every service name behind the home proxy is mapped (several names, one line), other lines kept" 'grep -q "^192.168.0.50 lib.example.test read.example.test$" "$KPS_HOSTS" && grep -q "^10.0.0.9 other.example.test" "$KPS_HOSTS" && grep -q "^127.0.0.1 localhost" "$KPS_HOSTS"'
 check "away: the start guard is cleared after success" '[ ! -e "$ST/ts-starting" ]'
 ts auto-up; ts auto-up
 check "away: running again does not duplicate the hosts block" '[ "$(grep -c "begin" "$KPS_HOSTS")" -eq 1 ]'
 ts auto-down
 check "down: the daemon is gone" '! alive "$KPS_TS_RUN/tailscaled.pid"'
-check "down: the hosts entry is removed, others kept" '! grep -q "lib.example.test" "$KPS_HOSTS" && grep -q "other.example.test" "$KPS_HOSTS"'
+check "down: the hosts entry is removed, others kept" '! grep -q "lib.example.test\|read.example.test" "$KPS_HOSTS" && grep -q "other.example.test" "$KPS_HOSTS"'
 
 check "away: the daemon is told which certificate bundle to trust" 'grep -q "SSL_CERT_FILE=$KPS_CA_BUNDLE" "$TW/tailscaled.env" && grep -q "SSL_CERT_DIR=/nonexistent" "$TW/tailscaled.env"'
 tsdown

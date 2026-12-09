@@ -14,7 +14,8 @@
 #   TAILSCALE=1               opt in to automatic start (default 0)
 #   HOME_SUBNETS=192.168.0.0/22   if a non-Tailscale interface has an address in one of these, the Kobo
 #                                 is at home: stay stopped. Unset = do nothing at all (safe for battery).
-#   LIBRARY_HOST / LIBRARY_IP the library's name and its home address, written to /etc/hosts while up
+#   LIBRARY_HOST / LIBRARY_IP the names served by the home proxy (space separated, e.g. a library and a
+#                             read-it-later service) and its address, written to /etc/hosts while up
 #   TS_HOSTNAME               name of this device in the tailnet (default kobo)
 #   CA_BUNDLE                 certificate bundle the daemon trusts (default: KOReader's data/ca-bundle.crt)
 #   MIN_BATTERY_TS            battery % below which automatic start is skipped when not charging (30)

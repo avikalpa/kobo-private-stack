@@ -181,7 +181,7 @@ Configure in `update.conf` (private to you; none of it belongs in a repository):
 TAILSCALE=1                       # opt in to automatic start (default 0)
 HOME_SSIDS=My Home,My Home 5G     # the home Wi-Fi names (comma separated; spaces allowed)
 HOME_SUBNETS=192.168.1.0/24       # fallback when the name cannot be read (comma or space separated CIDRs)
-LIBRARY_HOST=library.example.org
+LIBRARY_HOST=library.example.org read.example.org   # every name served by the home proxy at LIBRARY_IP
 LIBRARY_IP=192.168.1.20
 TS_HOSTNAME=kobo
 MIN_BATTERY_TS=30
