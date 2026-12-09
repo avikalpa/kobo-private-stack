@@ -1,7 +1,7 @@
 #!/bin/bash
 # Put the stack on a Kobo that is mounted over USB.
 #
-#   build/stage.sh /path/to/mounted/KOBOeReader [--source https://.../manifest.txt]
+#   build/stage.sh /path/to/mounted/KOBOeReader [--source https://.../manifest.txt] [--pubkey FILE] [--sideloaded]
 #
 # - copies device/ to .adds/kobo-private-stack/ (never overwrites update.conf)
 # - stages the udev rule as .kobo/KoboRoot.tgz, unless a KoboRoot.tgz is already
@@ -11,11 +11,12 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 K=${1:?mount point of the Kobo}; shift || true
-SRC=""; SIDELOAD=0
+SRC=""; SIDELOAD=0; PUB="$HERE/channel/pubkey.pem"
 while [ $# -gt 0 ]; do
     case "$1" in
         --source) SRC=$2; shift 2 ;;
         --sideloaded) SIDELOAD=1; shift ;;
+        --pubkey) PUB=$2; shift 2 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -25,6 +26,8 @@ done
 H="$K/.adds/kobo-private-stack"
 mkdir -p "$H" "$K/.adds/nm"
 cp -r "$HERE/device/." "$H/"
+[ -f "$PUB" ] || { echo "no public key at $PUB (build/keygen.sh makes one; --pubkey FILE)" >&2; exit 1; }
+cp "$PUB" "$H/pubkey.pem"
 if [ ! -f "$H/update.conf" ]; then
     printf 'SOURCE=%s\nCHECK_HOURS=24\nMIN_BATTERY=40\n' "$SRC" > "$H/update.conf"
 elif [ -n "$SRC" ]; then

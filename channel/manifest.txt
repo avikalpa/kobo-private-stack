@@ -1,4 +1,5 @@
 format=1
+serial=1796833376
 components=inkaway
 inkaway.version=4.7.0-cwng.1
 inkaway.url=https://raw.githubusercontent.com/avikalpa/kobo-private-stack/main/channel/inkaway-4.7.0-cwng.1.tar.gz

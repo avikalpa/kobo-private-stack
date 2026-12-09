@@ -6,6 +6,10 @@ set -u
 # the BUILDER runs on a computer (GNU tar, bash); the DEVICE scripts under test run in the shell you choose
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# a throwaway signing key for the channel under test (the real one never appears here)
+openssl ecparam -name prime256v1 -genkey -noout -out "$T/key.pem" 2>/dev/null
+openssl ec -in "$T/key.pem" -pubout -out "$T/pub.pem" 2>/dev/null
+openssl ecparam -name prime256v1 -genkey -noout -out "$T/otherkey.pem" 2>/dev/null
 pass=0; fail=0
 ok()   { pass=$((pass + 1)); echo "ok   $1"; }
 bad()  { fail=$((fail + 1)); echo "FAIL $1"; }
@@ -15,7 +19,7 @@ new_world() {   # fresh onboard, fresh channel
     W="$T/w$1"; rm -rf "$W"
     export KPS_ONBOARD="$W/onboard" KPS_HOME="$W/onboard/.adds/kobo-private-stack"
     mkdir -p "$KPS_HOME" "$KPS_ONBOARD/.adds/koreader/plugins"
-    cp -r "$HERE/device/." "$KPS_HOME/"
+    cp -r "$HERE/device/." "$KPS_HOME/"; cp "$T/pub.pem" "$KPS_HOME/pubkey.pem"
     CH="$W/channel"; mkdir -p "$CH"
     printf 'SOURCE=file://%s/manifest.txt\nMIN_BATTERY=40\n' "$CH" > "$KPS_HOME/update.conf"
     unset KPS_NOW KPS_BATTERY KPS_CHARGING KPS_KOREADER_RUNNING
@@ -29,8 +33,9 @@ plugin() {   # plugin VERSION  -> a fake plugin folder
 publish() {  # publish VERSION
     plugin "$1"
     bash "$HERE/build/make-channel.sh" --name inkaway --version "$1" --src "$T/src/ink-away.koplugin" \
-        --dest .adds/koreader/plugins --url-base "file://$CH" --out "$CH" --needs-koreader-stopped >/dev/null
+        --dest .adds/koreader/plugins --url-base "file://$CH" --out "$CH" --key "$T/key.pem" --needs-koreader-stopped >/dev/null
 }
+resign() { openssl dgst -sha256 -sign "${1:-$T/key.pem}" -out "$CH/manifest.txt.sig" "$CH/manifest.txt"; }
 upd() { sh "$HERE/device/update.sh" "$@"; UPD_RC=$?; }
 installed() { cat "$KPS_ONBOARD/.adds/koreader/plugins/ink-away.koplugin/main.lua" 2>/dev/null; }
 
@@ -62,7 +67,7 @@ check "and no pending leftover" '[ ! -d "$ST/pending/inkaway" ]'
 #    so the checksum is the only guard)
 new_world 13; publish 1.0; KPS_NOW=1000000 upd
 publish 2.0
-sed -i '/^inkaway.size=/d; s/^inkaway.sha256=.*/inkaway.sha256=0000000000000000000000000000000000000000000000000000000000000000/' "$CH/manifest.txt"
+sed -i '/^inkaway.size=/d; s/^inkaway.sha256=.*/inkaway.sha256=0000000000000000000000000000000000000000000000000000000000000000/' "$CH/manifest.txt"; resign
 KPS_NOW=1100000 upd
 check "an archive that does not match its checksum is refused" '[ "$(installed)" = "version 1.0" ] && grep -q "checksum mismatch" "$ST/log.txt"'
 
@@ -71,14 +76,14 @@ new_world 4; plugin 1.0
 mkdir -p "$T/evil/ink-away.koplugin" "$T/evil2"; echo x > "$T/evil2/outside"
 /usr/bin/tar -czf "$CH/inkaway-9.tar.gz" -C "$T/evil" ink-away.koplugin -C "$T/evil2" outside
 sum=$(sha256sum "$CH/inkaway-9.tar.gz" | cut -d' ' -f1)
-printf 'format=1\ncomponents=inkaway\ninkaway.version=9\ninkaway.url=file://%s/inkaway-9.tar.gz\ninkaway.sha256=%s\ninkaway.dest=.adds/koreader/plugins\ninkaway.top=ink-away.koplugin\n' "$CH" "$sum" > "$CH/manifest.txt"
+printf 'format=1\nserial=5\ncomponents=inkaway\ninkaway.version=9\ninkaway.url=file://%s/inkaway-9.tar.gz\ninkaway.sha256=%s\ninkaway.dest=.adds/koreader/plugins\ninkaway.top=ink-away.koplugin\n' "$CH" "$sum" > "$CH/manifest.txt"; resign
 KPS_NOW=1000000 upd
 check "archive with a second top-level entry is refused" '[ ! -e "$KPS_ONBOARD/.adds/koreader/plugins/ink-away.koplugin" ]'
 check "and says why" 'grep -q "layout refused" "$ST/log.txt"'
 
 # 5 dest outside .adds is refused
 new_world 5; publish 1.0
-sed -i 's#^inkaway.dest=.*#inkaway.dest=../etc#' "$CH/manifest.txt"
+sed -i 's#^inkaway.dest=.*#inkaway.dest=../etc#' "$CH/manifest.txt"; resign
 KPS_NOW=1000000 upd
 check "a dest outside .adds/ is refused" '[ ! -e "$KPS_ONBOARD/.adds/koreader/plugins/ink-away.koplugin" ] && grep -q "bad manifest" "$ST/log.txt"'
 
@@ -98,10 +103,10 @@ KPS_BATTERY=20 KPS_CHARGING=1 KPS_NOW=1000000 upd
 check "battery low but charging: installs" '[ "$(installed)" = "version 1.0" ]'
 
 # 8 bad manifest header and unreachable source change nothing, then retry in 2 h
-new_world 8; publish 1.0; sed -i '1s/.*/format=2/' "$CH/manifest.txt"
+new_world 8; publish 1.0; sed -i '1s/.*/format=2/' "$CH/manifest.txt"; resign
 KPS_NOW=1000000 upd
 check "unknown manifest format is refused" '[ -z "$(installed)" ] && grep -q "unknown format" "$ST/log.txt"'
-sed -i '1s/.*/format=1/' "$CH/manifest.txt"
+sed -i '1s/.*/format=1/' "$CH/manifest.txt"; resign
 KPS_NOW=1003000 upd
 check "after a failure it waits two hours" '[ -z "$(installed)" ]'
 KPS_NOW=1008000 upd
@@ -149,25 +154,52 @@ new_world 21; publish 1.0; printf '#!/bin/sh\nexit 1\n' > "$T/bin/wget-broken"; 
 KPS_FETCHER=wget KPS_WGET="$T/bin/wget-broken" KPS_NOW=1000000 upd
 check "a failing wget installs nothing and records a failure" '[ -z "$(installed)" ] && [ -f "$ST/last-fail" ]'
 
+# 13 signatures: the transport is not trusted, the manifest must verify against the pinned key
+new_world 22; publish 1.0
+KPS_NOW=1000000 upd
+check "a signed manifest installs" '[ "$(installed)" = "version 1.0" ] && [ -f "$ST/serial" ]'
+new_world 23; publish 1.0; sed -i 's/inkaway.version=1.0/inkaway.version=6.6/' "$CH/manifest.txt"
+KPS_NOW=1000000 upd
+check "a manifest changed after signing is refused" '[ -z "$(installed)" ] && grep -q "signature does not verify" "$ST/log.txt"'
+new_world 24; publish 1.0; resign "$T/otherkey.pem"
+KPS_NOW=1000000 upd
+check "a manifest signed with a different key is refused" '[ -z "$(installed)" ] && grep -q "signature does not verify" "$ST/log.txt"'
+new_world 25; publish 1.0; rm "$CH/manifest.txt.sig"
+KPS_NOW=1000000 upd
+check "a missing signature file is refused" '[ -z "$(installed)" ] && grep -q "signature file not found" "$ST/log.txt"'
+new_world 26; publish 1.0; rm "$KPS_HOME/pubkey.pem"
+KPS_NOW=1000000 upd
+check "no public key on the device: refuses, never installs unsigned" '[ -z "$(installed)" ] && grep -q "no pubkey.pem" "$ST/log.txt"'
+new_world 27; publish 1.0; rm "$KPS_HOME/pubkey.pem"; printf 'ALLOW_UNSIGNED=1\n' >> "$KPS_HOME/update.conf"
+KPS_NOW=1000000 upd
+check "ALLOW_UNSIGNED=1 is the only way to run without a key" '[ "$(installed)" = "version 1.0" ]'
+new_world 28; publish 2.0; KPS_NOW=1000000 upd
+sed -i 's/^serial=.*/serial=1/; s/inkaway.version=2.0/inkaway.version=1.0/' "$CH/manifest.txt"; resign
+KPS_NOW=1100000 upd
+check "an older signed manifest is refused (replay)" '[ "$(installed)" = "version 2.0" ] && grep -q "replay" "$ST/log.txt"'
+new_world 29; publish 1.0; sed -i '/^serial=/d' "$CH/manifest.txt"; resign
+KPS_NOW=1000000 upd
+check "a signed manifest without a serial is refused" '[ -z "$(installed)" ] && grep -q "no serial" "$ST/log.txt"'
+
 # 11b the hidden-folder setting: added once, never duplicated, backed up; sideloaded mode on request
 new_world 16; K="$W/kobo"; mkdir -p "$K/.kobo/Kobo"; echo "N0,4.9.77,4.46.23852" > "$K/.kobo/version"
 printf '[ApplicationPreferences]\nCurrentLocale=en\n\n[FeatureSettings]\nAcceptPreviewUpgrades=true\n' > "$K/.kobo/Kobo/Kobo eReader.conf"
-bash "$HERE/build/stage.sh" "$K" --sideloaded >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
+bash "$HERE/build/stage.sh" "$K" --pubkey "$T/pub.pem" --sideloaded >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
 C="$K/.kobo/Kobo/Kobo eReader.conf"
 check "ExcludeSyncFolders is added under [FeatureSettings] with the official value" 'grep -qxF "ExcludeSyncFolders=(\\\\.(?!kobo|adobe).+|([^.][^/]*/)+\\\\..+)" "$C" && awk "/^\[FeatureSettings\]/{f=1;next} f{print;exit}" "$C" | grep -q "^ExcludeSyncFolders"'
 check "the other settings are kept" 'grep -q "^AcceptPreviewUpgrades=true" "$C" && grep -q "^CurrentLocale=en" "$C"'
 check "sideloaded mode is added on request" 'grep -q "^SideloadedMode=true" "$C"'
 check "the config was backed up before changing" '[ "$(ls $K/.adds/kobo-private-stack/backup | wc -l)" -ge 1 ]'
-bash "$HERE/build/stage.sh" "$K" --sideloaded >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
+bash "$HERE/build/stage.sh" "$K" --pubkey "$T/pub.pem" --sideloaded >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
 check "a second run adds nothing twice" '[ "$(grep -c "^ExcludeSyncFolders" "$C")" -eq 1 ] && [ "$(grep -c "^SideloadedMode" "$C")" -eq 1 ]'
 printf '[ApplicationPreferences]\nCurrentLocale=en\n' > "$C"
-bash "$HERE/build/stage.sh" "$K" >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
+bash "$HERE/build/stage.sh" "$K" --pubkey "$T/pub.pem" >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
 check "a config without [FeatureSettings] gets one" 'grep -q "^\[FeatureSettings\]" "$C" && grep -q "^ExcludeSyncFolders" "$C"'
 
 # 11c every NickelMenu line is well formed: menu_item:location:label:action:option:command, so six
 #     fields split on ":" (a colon inside a label makes seven, and Nickel reports "Config Error")
 new_world 17; K="$W/kobo"; mkdir -p "$K/.kobo"; echo x > "$K/.kobo/version"
-bash "$HERE/build/stage.sh" "$K" >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
+bash "$HERE/build/stage.sh" "$K" --pubkey "$T/pub.pem" >/dev/null; rm -f "$K/.kobo/KoboRoot.tgz"
 NM="$K/.adds/nm/kobo-private-stack"
 check "the menu file has entries" '[ "$(grep -c ^menu_item "$NM")" -ge 4 ]'
 check "every menu line has exactly six colon-separated fields" '[ -z "$(grep ^menu_item "$NM" | awk -F: "NF != 6")" ]'
@@ -185,16 +217,16 @@ check "preflight changes no other file" '[ "$before" = "$after" ]'
 # 11 install and removal agree on the names; stage.sh does not clobber a pending update
 new_world 14
 K="$W/kobo"; mkdir -p "$K/.kobo"; echo "N0,4.9.77,4.46.23852" > "$K/.kobo/version"
-bash "$HERE/build/stage.sh" "$K" --source "file://x/manifest.txt" >/dev/null
+bash "$HERE/build/stage.sh" "$K" --pubkey "$T/pub.pem" --source "file://x/manifest.txt" >/dev/null
 check "stage.sh installs the udev rule archive" 'tar -tzf "$K/.kobo/KoboRoot.tgz" | grep -q "etc/udev/rules.d/98-kobo-private-stack.rules"'
 check "stage.sh writes update.conf with the source" 'grep -q "^SOURCE=file://x/manifest.txt" "$K/.adds/kobo-private-stack/update.conf"'
 echo "SOURCE=mine" > "$K/.adds/kobo-private-stack/update.conf"; rm "$K/.kobo/KoboRoot.tgz"; echo firmware > "$K/.kobo/KoboRoot.tgz"
-bash "$HERE/build/stage.sh" "$K" --source "file://other" >/dev/null
+bash "$HERE/build/stage.sh" "$K" --pubkey "$T/pub.pem" --source "file://other" >/dev/null
 check "a waiting KoboRoot.tgz is not replaced" '[ "$(cat $K/.kobo/KoboRoot.tgz)" = firmware ]'
 check "update.conf is not overwritten" '[ "$(cat $K/.adds/kobo-private-stack/update.conf)" = "SOURCE=mine" ]'
 . "$HERE/device/names.sh"
 check "the rule file name in the repo matches names.sh" '[ -f "$HERE/udev/$KPS_RULE_NAME" ]'
-rm -f "$K/.kobo/KoboRoot.tgz"; bash "$HERE/build/stage.sh" "$K" >/dev/null
+rm -f "$K/.kobo/KoboRoot.tgz"; bash "$HERE/build/stage.sh" "$K" --pubkey "$T/pub.pem" >/dev/null
 R="$W/root"; mkdir -p "$R"
 tar -xzf "$K/.kobo/KoboRoot.tgz" -C "$R"
 check "the archive holds only the rule file (no directory entries)" '[ "$(tar -tzf $K/.kobo/KoboRoot.tgz | wc -l)" -eq 1 ] && tar -tzvf $K/.kobo/KoboRoot.tgz | grep -q "^-rw-r--r--"'

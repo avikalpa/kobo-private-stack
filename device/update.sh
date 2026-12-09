@@ -7,8 +7,9 @@
 #   update.sh --force       check now
 #   update.sh --apply-pending   install anything already downloaded and waiting
 #
-# Manifest (plain text, format=1):
+# Manifest (plain text, format=1; signed: SOURCE.sig is an ECDSA/SHA-256 signature of it):
 #   format=1
+#   serial=<rising number>
 #   components=inkaway other
 #   inkaway.version=4.7.0-cwng.1
 #   inkaway.url=https://.../inkaway-4.7.0-cwng.1.tar.gz
@@ -170,6 +171,25 @@ if ! kps_fetch "$src" "$m"; then
 fi
 if [ "$(head -n1 "$m" | tr -d '\r')" != "format=1" ]; then
     kps_log "manifest refused: unknown format"; rm -f "$m"; kps_now > "$STATE/last-fail"; exit 0
+fi
+
+# The manifest must be signed by the owner's key (pubkey.pem on this device); the transport is not
+# trusted, because this Kobo's wget does not check server certificates. A signed manifest also
+# carries a serial that only rises, so an old signed manifest cannot be replayed.
+pub="$KPS_HOME/pubkey.pem"
+refuse() { kps_log "manifest refused: $1"; rm -f "$m" "$STATE/manifest.sig.new"; kps_now > "$STATE/last-fail"; exit 0; }
+if [ -f "$pub" ]; then
+    sig="$STATE/manifest.sig.new"; rm -f "$sig"
+    kps_fetch "$src.sig" "$sig" || refuse "signature file not found"
+    openssl dgst -sha256 -verify "$pub" -signature "$sig" "$m" >/dev/null 2>&1 || refuse "signature does not verify"
+    rm -f "$sig"
+    serial=$(kps_mget "$m" serial)
+    case "$serial" in ''|*[!0-9]*) refuse "signed manifest has no serial" ;; esac
+    have=$(cat "$STATE/serial" 2>/dev/null || echo 0)
+    [ "$serial" -ge "$have" ] || refuse "older than one already accepted (replay)"
+    echo "$serial" > "$STATE/serial"
+elif [ "$(kps_conf ALLOW_UNSIGNED 0)" != 1 ]; then
+    refuse "no pubkey.pem on this device, so nothing can be verified (stage.sh installs it)"
 fi
 
 allowed=$(kps_conf COMPONENTS "")          # empty = everything the manifest lists

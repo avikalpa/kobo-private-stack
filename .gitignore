@@ -1,0 +1,4 @@
+# private signing keys never belong here
+*signing.pem
+*.key
+!channel/pubkey.pem

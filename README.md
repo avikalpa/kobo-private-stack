@@ -7,14 +7,14 @@ It is the device side of a private stack: calibre, [Calibre-Web NG](https://gith
 [Ink Away](https://github.com/EmirErtorer/ink-away.koplugin) handwriting sync, and (planned) an on-demand
 Tailscale connection for reaching your library away from home.
 
-> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 45 checks, each safety guard
-> mutation-checked) and **on one device**: a Kobo Libra Colour (N428) on firmware 4.46.23852. On that
-> device the Wi-Fi trigger fired, the updater downloaded a component over https with the Kobo's own
-> `wget` (the device has no `curl`), verified its SHA-256, unpacked it with BusyBox `tar` and installed it. Not yet established: **whether that `wget` checks the server's certificate** (`preflight` has a
-> probe for it; until it says so, treat https here as hiding the traffic, not as proof of who the
-> server is, and rely on the manifest checksum and a source you control). Not yet tested: the
-> next update after a first install, a firmware update's effect on the trigger, other models and
-> battery cost (unmeasured).
+> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 62 checks, each safety guard
+> mutation-checked) and **on one device**: a Kobo Libra Colour (N428) on firmware 4.46.23852. There the
+> Wi-Fi trigger fired, the updater downloaded a component over https with the Kobo's own `wget` (the
+> device has no `curl`), verified its SHA-256, unpacked it with BusyBox `tar` and installed it. That
+> run predates signed manifests. Not yet tested on the device: signature checking with its OpenSSL
+> 1.0.1, the next update after a first install, a firmware update's effect on the trigger, other
+> models, and battery cost (unmeasured). Its `wget` is assumed **not** to check certificates (see
+> Trust), which is why the manifest is signed.
 
 ## What it does
 
@@ -27,7 +27,8 @@ and nothing stays resident.
 An update is accepted only if all of these hold:
 
 - the source is `https://` (the only exception is `file://`, for tests);
-- the manifest's first line is `format=1`;
+- the manifest's first line is `format=1`, and its **signature verifies** against the pinned public
+  key, with a serial no lower than any accepted before;
 - the component is listed in the manifest (and in `COMPONENTS`, if you set that in `update.conf`);
 - the file's size and SHA-256 match the manifest;
 - the archive holds **only** the one folder the manifest names (no absolute path, no `..`);
@@ -43,12 +44,28 @@ KOReader updates itself with its own updater; use that.
 
 ## Trust
 
-The channel is **curated, not "latest"**: the manifest names the exact versions that were tested
-together (for example Ink Away 4.7.0 with the Calibre-Web NG provider added). Trust is HTTPS to the
-source you configure plus the SHA-256 in that manifest. That means whoever controls the source can
-change what your Kobo installs. Point `SOURCE` at a place you control (your own repository fork or
-web server) if that matters to you. Signed manifests are a possible later hardening; the Kobo has
-no tool for ed25519 checks today.
+The transport is **not** trusted. A Kobo's `wget` is BusyBox's, whose https does not check the
+server's certificate, and the device carries no certificate store, so https here hides the traffic
+from onlookers but does not prove who the server is. Authenticity comes from a **signature**:
+
+- You make a key pair on your computer (`build/keygen.sh`): ECDSA P-256, SHA-256, which the Kobo's
+  old OpenSSL (1.0.1) can verify. The private key stays on your computer, never in a repository and
+  never on the Kobo.
+- `build/make-channel.sh --key ...` signs `manifest.txt` into `manifest.txt.sig` and gives the manifest
+  a `serial` (the build time) that only rises.
+- `build/stage.sh` copies the **public** key to the Kobo (`pubkey.pem`). The updater downloads the
+  manifest and its signature and refuses the run unless the signature verifies, the serial is not
+  lower than one already accepted (so an old signed manifest cannot be replayed), and the archive's
+  size and SHA-256 match the manifest. With no `pubkey.pem` it refuses everything, unless you set
+  `ALLOW_UNSIGNED=1` in `update.conf`.
+
+So an attacker who controls the network, or the host serving the files, cannot make the Kobo install
+anything: they would need your private key. Whoever holds that key controls what the device installs;
+losing it means re-staging a new public key over USB. This channel's public key is
+`channel/pubkey.pem`; to publish your own channel, generate your own key and stage with `--pubkey`.
+
+The channel is also **curated, not "latest"**: the manifest names the exact versions tested together
+(for example Ink Away 4.7.0 with the Calibre-Web NG provider added).
 
 ## Install
 
@@ -97,7 +114,8 @@ No device and no network: manifests and archives are `file://` URLs.
 ## Limits
 
 - One device, one first run so far (see Status).
-- No signatures yet (see Trust).
+- Signature verification is tested in the sandbox with a modern OpenSSL; the first run of it on the
+  Kobo's OpenSSL 1.0.1 is still to be confirmed.
 - A Kobo firmware update may remove the udev rule (the rule lives in the system area). Run
   `build/stage.sh` again after a firmware update; the user-partition files stay.
 - Written against Kobo firmware 4.x (tested design target: Libra Colour, 4.46.x). Firmware 5.x/6.0
