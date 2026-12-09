@@ -68,6 +68,8 @@ have() { command -v "$1" >/dev/null 2>&1 && echo "yes  $1 ($(command -v "$1"))" 
             echo "$b: not installed"
         fi
     done
+    CB="$KPS_ONBOARD/.adds/koreader/data/ca-bundle.crt"
+    if [ -s "$CB" ]; then echo "certificate bundle for tailscaled: $CB ($(grep -c "BEGIN CERTIFICATE" "$CB") certificates)"; else echo "certificate bundle for tailscaled: MISSING ($CB)"; fi
     echo "tun device mode: $(ls -l /dev/net/tun 2>&1 | awk '{print $1, $3}')"
     echo "== space"
     df -h / /mnt/onboard /tmp 2>&1

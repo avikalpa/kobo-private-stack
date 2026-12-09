@@ -186,7 +186,7 @@ ts_world() {
     cat > "$KPS_HOME/ts/tailscaled" <<'STUB'
 #!/bin/sh
 echo "$@" > "$KPS_STUBDIR/tailscaled.args"
-env | grep -E '^TS_' > "$KPS_STUBDIR/tailscaled.env"
+env | grep -E '^(TS_|SSL_CERT)' > "$KPS_STUBDIR/tailscaled.env"
 for a in "$@"; do case $a in --socket=*) touch "${a#--socket=}" ;; esac; done
 exec sleep 600
 STUB
@@ -199,6 +199,7 @@ case " $* " in
 esac
 STUB
     chmod +x "$KPS_HOME/ts/tailscaled" "$KPS_HOME/ts/tailscale"
+    mkdir -p "$W/ca"; printf -- '-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----\n' > "$W/ca/bundle.crt"; export KPS_CA_BUNDLE="$W/ca/bundle.crt"
     printf 'TAILSCALE=1\nHOME_SUBNETS=192.168.0.0/22\nLIBRARY_HOST=lib.example.test\nLIBRARY_IP=192.168.0.50\nTS_HOSTNAME=kobo-test\n' >> "$KPS_HOME/update.conf"
     printf '127.0.0.1 localhost\n10.0.0.9 other.example.test\n' > "$KPS_HOSTS"
     printf 'wlan0 192.168.9.40\n' > "$KPS_IP_ADDRS"          # away by default
@@ -236,6 +237,20 @@ check "away: running again does not duplicate the hosts block" '[ "$(grep -c "be
 ts auto-down
 check "down: the daemon is gone" '! alive "$KPS_TS_RUN/tailscaled.pid"'
 check "down: the hosts entry is removed, others kept" '! grep -q "lib.example.test" "$KPS_HOSTS" && grep -q "other.example.test" "$KPS_HOSTS"'
+
+check "away: the daemon is told which certificate bundle to trust" 'grep -q "SSL_CERT_FILE=$KPS_CA_BUNDLE" "$TW/tailscaled.env" && grep -q "SSL_CERT_DIR=/nonexistent" "$TW/tailscaled.env"'
+tsdown
+ts_world 66; rm -f "$KPS_CA_BUNDLE"; ts auto-up
+check "no certificate bundle: the daemon is not started, and the log says why" '[ ! -e "$TW/tailscaled.args" ] && grep -q "no certificate bundle" "$ST/log.txt" && [ ! -e "$ST/ts-starting" ]'
+
+ts_world 67; unset KPS_CA_BUNDLE; mkdir -p "$KPS_ONBOARD/.adds/koreader/data" "$W/other"
+cp "$W/ca/bundle.crt" "$W/other/mine.crt"; printf 'CA_BUNDLE=%s\n' "$W/other/mine.crt" >> "$KPS_HOME/update.conf"; ts auto-up
+check "update.conf CA_BUNDLE overrides the default bundle" 'grep -q "SSL_CERT_FILE=$W/other/mine.crt" "$TW/tailscaled.env"'
+tsdown
+ts_world 68; unset KPS_CA_BUNDLE; cp "$W/ca/bundle.crt" "$KPS_ONBOARD/.adds/koreader/data/ca-bundle.crt" 2>/dev/null || { mkdir -p "$KPS_ONBOARD/.adds/koreader/data"; cp "$W/ca/bundle.crt" "$KPS_ONBOARD/.adds/koreader/data/ca-bundle.crt"; }
+ts auto-up
+check "default bundle is KOReader's data/ca-bundle.crt" 'grep -q "SSL_CERT_FILE=$KPS_ONBOARD/.adds/koreader/data/ca-bundle.crt" "$TW/tailscaled.env"'
+tsdown
 
 # 14c at home: nothing starts; a tailnet address in the home range does not count as home
 ts_world 52

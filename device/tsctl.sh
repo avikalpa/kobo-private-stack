@@ -16,6 +16,7 @@
 #                                 is at home: stay stopped. Unset = do nothing at all (safe for battery).
 #   LIBRARY_HOST / LIBRARY_IP the library's name and its home address, written to /etc/hosts while up
 #   TS_HOSTNAME               name of this device in the tailnet (default kobo)
+#   CA_BUNDLE                 certificate bundle the daemon trusts (default: KOReader's data/ca-bundle.crt)
 #   MIN_BATTERY_TS            battery % below which automatic start is skipped when not charging (30)
 DIR=${KPS_TSCTL_DIR:-$(cd "$(dirname "$0")" && pwd)}
 . "$DIR/lib.sh"
@@ -26,6 +27,9 @@ TS_RUN="${KPS_TS_RUN:-/var/run/tailscale}"
 HOSTS="${KPS_HOSTS:-/etc/hosts}"
 TS_LOG="${KPS_TS_LOG:-/tmp/tailscaled.log}"        # tmpfs: no flash wear, not visible over USB
 HB="# kobo-private-stack begin"; HE="# kobo-private-stack end"
+# The Kobo has no system certificate store and this program carries no root certificates of its own,
+# so without a bundle it cannot verify the login server and never registers. KOReader ships one.
+CA_BUNDLE="${KPS_CA_BUNDLE:-$(kps_conf CA_BUNDLE "$KPS_ONBOARD/.adds/koreader/data/ca-bundle.crt")}"   # update.conf CA_BUNDLE= overrides
 SOCK="$TS_RUN/tailscaled.sock"; PIDF="$TS_RUN/tailscaled.pid"
 
 # BusyBox ash treats `kill -0 ""` as "signal my own process group" and succeeds, so only a number is ever signalled
@@ -59,12 +63,13 @@ stop_ts() {
 start_ts() {
     _acc=$1
     [ -x "$TS_HOME/tailscaled" ] && [ -x "$TS_HOME/tailscale" ] || { kps_log "tailscale: binaries not installed"; return 1; }
+    if [ ! -s "$CA_BUNDLE" ]; then kps_log "tailscale: no certificate bundle at $CA_BUNDLE, cannot verify the login server"; return 1; fi
     mkdir -p "$TS_STATE" "$TS_RUN"; chmod 700 "$TS_STATE"
     kps_now > "$STATE/ts-starting"          # if this device hangs, the next run sees this and stops trying
     sync                                    # the marker must reach the disk BEFORE anything that could hang
     kps_log "tailscale: starting the daemon (charging=$(kps_charging && echo yes || echo no), battery=$(kps_battery)%)"
     : > "$TS_LOG"
-    TS_NO_LOGS_NO_SUPPORT=true nohup "$TS_HOME/tailscaled" --state="$TS_STATE/tailscaled.state" \
+    SSL_CERT_FILE="$CA_BUNDLE" SSL_CERT_DIR=/nonexistent TS_NO_LOGS_NO_SUPPORT=true nohup "$TS_HOME/tailscaled" --state="$TS_STATE/tailscaled.state" \
         --socket="$SOCK" --tun=tailscale0 >> "$TS_LOG" 2>&1 &
     echo $! > "$PIDF"
     i=0; while [ $i -lt 20 ] && [ ! -e "$SOCK" ]; do sleep 1; i=$((i + 1)); done

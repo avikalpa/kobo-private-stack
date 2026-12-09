@@ -105,19 +105,23 @@ in order of importance:
    is away from home, and `wifi-down.sh` (a second udev rule) stops it when the interface goes away.
 2. **Home-aware.** If a non-Tailscale interface holds an address in `HOME_SUBNETS`, the Kobo is at
    home and nothing starts. With `HOME_SUBNETS` unset the module does nothing at all.
-3. **Kernel tunnel only.** Ink Away refuses to run behind an HTTP proxy, so userspace mode is
+3. **Certificates.** The Kobo has no system certificate store and the vendor program carries no root
+   certificates of its own, so the daemon is pointed at a bundle with `SSL_CERT_FILE`: by default KOReader's
+   `data/ca-bundle.crt`, or `CA_BUNDLE=` in `update.conf`. Without one it refuses to start and says so.
+   (Both KOReader's and Debian's bundles were checked against the vendor's login and relay servers.)
+4. **Kernel tunnel only.** Ink Away refuses to run behind an HTTP proxy, so userspace mode is
    unusable. The client runs with `--accept-dns=false --netfilter-mode=off --shields-up --reset`, plus
    `--accept-routes` only when known to be away; routes are never accepted at home (that would pull
    the home network's own traffic into the tunnel). Vendor logging is off (`TS_NO_LOGS_NO_SUPPORT`).
-4. **Secrets stay off the USB-readable partition.** State and the sign-in key live on the system
+5. **Secrets stay off the USB-readable partition.** State and the sign-in key live on the system
    partition (mode 0700). A one-time key dropped as `tailscale-authkey.txt` is moved there and passed
    as `--auth-key=file:...`, never on a command line. Overwriting the dropped file is best effort on
    flash, so use a **single-use key that expires** and, on the tailnet, a tag whose access rule allows
    only the library's address and port.
-5. **A guard against a restart loop.** A start writes `state/ts-starting` and removes it on success. If
+6. **A guard against a restart loop.** A start writes `state/ts-starting` and removes it on success. If
    a later run finds it, the device hung or rebooted mid-start: automatic start is disabled until
    `tsctl.sh reset`.
-6. **A hosts entry.** While up, `/etc/hosts` maps the library's name to its home address
+7. **A hosts entry.** While up, `/etc/hosts` maps the library's name to its home address
    (marker-delimited; removed on stop), so the same HTTPS name works at home and away.
 
 The program files are the vendor's own static ARM build: the signed manifest pins the SHA-256 of
