@@ -31,13 +31,14 @@ publish() {  # publish VERSION
     bash "$HERE/build/make-channel.sh" --name inkaway --version "$1" --src "$T/src/ink-away.koplugin" \
         --dest .adds/koreader/plugins --url-base "file://$CH" --out "$CH" --needs-koreader-stopped >/dev/null
 }
-upd() { sh "$HERE/device/update.sh" "$@"; }
+upd() { sh "$HERE/device/update.sh" "$@"; UPD_RC=$?; }
 installed() { cat "$KPS_ONBOARD/.adds/koreader/plugins/ink-away.koplugin/main.lua" 2>/dev/null; }
 
 # 1 first run installs, second is a no-op
 new_world 1; publish 1.0
 KPS_NOW=1000000 upd
 check "first run installs the plugin" '[ "$(installed)" = "version 1.0" ]'
+check "a successful run exits 0 (the hook logs a failure otherwise)" '[ "$UPD_RC" -eq 0 ]'
 check "state records the version" '[ "$(cat $ST/installed/inkaway)" = "1.0" ]'
 
 # 2 rate limit: a new version is not looked for until 24 h pass
@@ -45,6 +46,7 @@ publish 1.1
 KPS_NOW=1003600 upd
 check "no check inside 24 h" '[ "$(installed)" = "version 1.0" ]'
 KPS_NOW=1090000 upd
+check "a run with nothing pending exits 0" '[ "$UPD_RC" -eq 0 ]'
 check "check after 24 h installs the new version" '[ "$(installed)" = "version 1.1" ]'
 check "the old version is kept for rollback" '[ "$(cat $ST/prev/inkaway/main.lua)" = "version 1.0" ]'
 

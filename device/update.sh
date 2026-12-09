@@ -141,9 +141,14 @@ apply_all_pending() {
 write_status() {
     {
         echo "checked: $(date '+%Y-%m-%d %H:%M' 2>/dev/null)"
-        for f in "$STATE"/installed/*; do [ -f "$f" ] && echo "$(basename "$f"): $(cat "$f")"; done
-        for p in "$STATE"/pending/*; do [ -d "$p" ] && echo "waiting: $(basename "$p") $(cat "$p/version")"; done
+        for f in "$STATE"/installed/*; do
+            if [ -f "$f" ]; then echo "$(basename "$f"): $(cat "$f")"; fi
+        done
+        for p in "$STATE"/pending/*; do
+            if [ -d "$p" ]; then echo "waiting: $(basename "$p") $(cat "$p/version")"; fi
+        done
     } > "$STATE/status.txt" 2>/dev/null
+    return 0    # a glob with no match must not become the exit status of the whole run
 }
 
 kps_lock || exit 0
@@ -178,3 +183,4 @@ apply_all_pending
 mv "$m" "$STATE/manifest.txt"
 kps_now > "$STATE/last-ok"
 write_status
+exit 0
