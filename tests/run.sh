@@ -262,10 +262,13 @@ printf 'tailscale0 192.168.1.5\nwlan0 172.20.10.4\n' > "$KPS_IP_ADDRS"; ts auto-
 check "a tailnet interface holding a home-range address is not 'home'" '[ -e "$TW/tailscaled.args" ]'
 tsdown
 ts_world 54
-printf 'wlan0 192.168.2.31\n' > "$KPS_IP_ADDRS"; ts on
-check "manual start at home refuses without charging" '[ "$TS_RC" -ne 0 ] && [ ! -e "$TW/tailscaled.args" ]'
-KPS_CHARGING=1 ts on
-check "manual start at home works when charging and does NOT accept routes" '[ -e "$TW/tailscale.args" ] && ! grep -q -- "--accept-routes" "$TW/tailscale.args"'
+printf 'wlan0 192.168.2.31\n' > "$KPS_IP_ADDRS"; KPS_BATTERY=30 ts on
+check "manual start refuses when not charging and the battery is low" '[ "$TS_RC" -ne 0 ] && [ ! -e "$TW/tailscaled.args" ] && grep -q "battery 30%" "$ST/log.txt"'
+KPS_BATTERY=84 ts on
+check "manual start works on a healthy battery without a charger, and does NOT accept routes at home" '[ -e "$TW/tailscale.args" ] && ! grep -q -- "--accept-routes" "$TW/tailscale.args"'
+tsdown; rm -f "$TW/tailscale.args" "$TW/tailscaled.args"
+KPS_CHARGING=1 KPS_BATTERY=10 ts on
+check "manual start works when charging even with a low battery" '[ -e "$TW/tailscale.args" ] && ! grep -q -- "--accept-routes" "$TW/tailscale.args"'
 tsdown
 
 # 14c2 a by-hand start leaves a readable trail

@@ -5,7 +5,7 @@
 #
 #   tsctl.sh auto-up      what the Wi-Fi hook runs (needs TAILSCALE=1 in update.conf)
 #   tsctl.sh auto-down    what the Wi-Fi hook runs when the interface goes away
-#   tsctl.sh on [--force] start by hand (needs charging unless --force; at home it does not accept routes)
+#   tsctl.sh on [--force] start by hand (needs charging or MIN_BATTERY_MANUAL % battery (50), unless --force; at home it does not accept routes)
 #   tsctl.sh off          stop and remove the hosts entry
 #   tsctl.sh status       write and print a short status
 #   tsctl.sh reset        clear the "start did not finish" guard
@@ -131,9 +131,12 @@ cmd_auto_up() {
 
 cmd_on() {
     force=0; [ "${1:-}" = "--force" ] && force=1
-    if [ $force = 0 ] && ! kps_charging; then
-        echo "refusing: put the Kobo on charge first (the first start can hang a device); or use --force"
-        kps_log "tailscale: manual start refused, not charging"; return 1
+    # The first start of a tunnel can hang some devices, and a frozen device cannot sleep: on a charger that
+    # costs nothing, on a healthy battery it is a nuisance. Refuse only when neither holds.
+    b=$(kps_battery)
+    if [ $force = 0 ] && ! kps_charging && { [ -z "$b" ] || [ "$b" -lt "$(kps_conf MIN_BATTERY_MANUAL 50)" ]; }; then
+        echo "refusing: charge the Kobo, or have at least $(kps_conf MIN_BATTERY_MANUAL 50)% battery (now ${b:-unknown}%); or use --force"
+        kps_log "tailscale: manual start refused, not charging and battery ${b:-unknown}%"; return 1
     fi
     at_home; r=$?
     acc=0; [ $r = 1 ] && acc=1          # routes are accepted only when known to be away
