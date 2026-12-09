@@ -28,6 +28,11 @@ mkdir -p "$H" "$K/.adds/nm"
 cp -r "$HERE/device/." "$H/"
 [ -f "$PUB" ] || { echo "no public key at $PUB (build/keygen.sh makes one; --pubkey FILE)" >&2; exit 1; }
 cp "$PUB" "$H/pubkey.pem"
+# a known-good signed manifest, so the device can prove its OpenSSL accepts it and rejects a changed copy
+SELF="$(dirname "$PUB")"
+if [ -f "$SELF/manifest.txt" ] && [ -f "$SELF/manifest.txt.sig" ]; then
+    mkdir -p "$H/selftest"; cp "$SELF/manifest.txt" "$SELF/manifest.txt.sig" "$H/selftest/"
+fi
 if [ ! -f "$H/update.conf" ]; then
     printf 'SOURCE=%s\nCHECK_HOURS=24\nMIN_BATTERY=40\n' "$SRC" > "$H/update.conf"
 elif [ -n "$SRC" ]; then

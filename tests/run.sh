@@ -215,6 +215,14 @@ check "preflight report has its sections" 'grep -q "== tunnel device" "$ST/prefl
 after=$(find "$KPS_ONBOARD" -type f ! -name preflight.txt ! -name log.txt | sort | tr '\n' ' ')
 check "preflight changes no other file" '[ "$before" = "$after" ]'
 
+# 11d the on-device signature self-test: good passes, tampered fails, and a broken check is noticed
+new_world 23; publish 1.0; mkdir -p "$KPS_HOME/selftest"; cp "$CH/manifest.txt" "$CH/manifest.txt.sig" "$KPS_HOME/selftest/"
+KPS_NO_NET=1 sh "$KPS_HOME/preflight.sh"
+check "selftest: good passes, tampered fails" 'grep -q "SIGNATURE CHECK: PASS" "$ST/preflight.txt"'
+cp "$T/pub.pem" "$KPS_HOME/pubkey-real.pem"; openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl ec -pubout -out "$KPS_HOME/pubkey.pem" 2>/dev/null
+KPS_NO_NET=1 sh "$KPS_HOME/preflight.sh"
+check "selftest: the wrong public key is reported as FAIL" 'grep -q "SIGNATURE CHECK: FAIL" "$ST/preflight.txt"'
+
 # 11 install and removal agree on the names; stage.sh does not clobber a pending update
 new_world 14
 K="$W/kobo"; mkdir -p "$K/.kobo"; echo "N0,4.9.77,4.46.23852" > "$K/.kobo/version"

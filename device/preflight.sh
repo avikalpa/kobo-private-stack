@@ -45,6 +45,18 @@ have() { command -v "$1" >/dev/null 2>&1 && echo "yes  $1 ($(command -v "$1"))" 
     else
         echo "network probes skipped"
     fi
+    echo "== signature check on this device (a good pair must pass, a tampered copy must fail)"
+    if [ -f "$KPS_HOME/pubkey.pem" ] && [ -f "$KPS_HOME/selftest/manifest.txt" ] && [ -f "$KPS_HOME/selftest/manifest.txt.sig" ]; then
+        openssl dgst -sha256 -verify "$KPS_HOME/pubkey.pem" -signature "$KPS_HOME/selftest/manifest.txt.sig" "$KPS_HOME/selftest/manifest.txt" > "$STATE/sig-good.txt" 2>&1; g=$?
+        cp "$KPS_HOME/selftest/manifest.txt" "$STATE/sig-tampered.txt"; echo "x" >> "$STATE/sig-tampered.txt"
+        openssl dgst -sha256 -verify "$KPS_HOME/pubkey.pem" -signature "$KPS_HOME/selftest/manifest.txt.sig" "$STATE/sig-tampered.txt" > "$STATE/sig-bad.txt" 2>&1; b=$?
+        echo "good pair: rc=$g ($(head -c 40 "$STATE/sig-good.txt" | tr -d '\n'))"
+        echo "tampered:  rc=$b ($(head -c 40 "$STATE/sig-bad.txt" | tr -d '\n'))"
+        if [ "$g" -eq 0 ] && [ "$b" -ne 0 ]; then echo "SIGNATURE CHECK: PASS"; else echo "SIGNATURE CHECK: FAIL"; fi
+        rm -f "$STATE/sig-good.txt" "$STATE/sig-bad.txt" "$STATE/sig-tampered.txt"
+    else
+        echo "no selftest files or public key on this device"
+    fi
     echo "== space"
     df -h / /mnt/onboard /tmp 2>&1
     echo "== mounts (noexec matters for scripts and binaries)"
