@@ -1,22 +1,94 @@
 # kobo-private-stack
 
-A small set of shell scripts that keeps a self-hosted reading setup on a Kobo up to date **only
-when the Wi-Fi is on**, and costs nothing when it is off.
+**Set the Kobo up over USB once. After that it updates itself over Wi-Fi, opens SSH when you tap a
+menu entry, and reaches your library from a café the same way it does at home.**
 
-It is the device side of a private stack: calibre, [Calibre-Web NG](https://github.com/avikalpa/calibre-web-ng),
-[Ink Away](https://github.com/EmirErtorer/ink-away.koplugin) handwriting sync, and (planned) an on-demand
-Tailscale connection for reaching your library away from home.
+A self-hosted reading setup on a Kobo (KOReader, [Ink Away](https://github.com/EmirErtorer/ink-away.koplugin)
+handwriting sync, a [Calibre-Web NG](https://github.com/avikalpa/calibre-web-ng) library at home) normally means
+the cable comes out every time something changes, and a VPN that either drains the battery or is never on when you
+need it. A reboot can also fill **My Books** with hundreds of interface icons labelled "Unread". (On the device this
+was built on: 312 of them, none of them books.)
 
-> **Status.** Tested in a sandbox (BusyBox `ash`, `dash`, `bash`; 166 checks, each safety guard
-> mutation-checked) and **on one device**: a Kobo Libra Colour (N428) on firmware 4.46.23852. There the
-> Wi-Fi trigger fired, the updater downloaded a component over https with the Kobo's own `wget` (the
-> device has no `curl`), verified its SHA-256, unpacked it with BusyBox `tar` and installed it. That
-> run predates signed manifests. Not yet tested on the device: signature checking with its OpenSSL
-> 1.0.1, the next update after a first install, a firmware update's effect on the trigger, other
-> models, and battery cost (unmeasured). Its `wget` is assumed **not** to check certificates (see
-> Trust), which is why the manifest is signed.
+This kit is a handful of BusyBox shell scripts that turn that into a quiet appliance:
 
-## What it does
+- **Nothing runs while the Wi-Fi is off.** No daemon, no polling, nothing resident. Work happens only when you
+  have already turned the Wi-Fi on.
+- **Signed updates when the Wi-Fi comes on.** A udev rule checks a curated channel at most once a day and
+  installs only what an ECDSA-signed manifest lists, with SHA-256 and a serial that only rises. The Kobo's own
+  https does not check certificates, so the signature is what you trust.
+- **SSH from the menu, not the cable.** Tap **SSH** in NickelMenu to open a key-only window that closes itself
+  after four hours or when the Wi-Fi drops. Then `build/push.sh kobo` deploys changes over it.
+- **Tailscale away from home, off at home.** Home is recognised by the Wi-Fi network's name, because every café
+  reuses `192.168.1.x`. Away, one tap (or, if you opt in, the Wi-Fi coming on) brings up Tailscale to reach
+  your library; when the Wi-Fi goes, it stops.
+- **The 312 fake books do not appear.** Install sets the Nickel option that keeps KOReader's hidden folder out of
+  the library.
+
+## What works, on a real device
+
+Tested on one Kobo Libra Colour (N428, firmware 4.46.23852) and in a sandbox (166 checks under BusyBox `ash`, `dash` and `bash`,
+with each safety guard mutation-checked):
+
+- **Updates:** the Wi-Fi trigger fired; the updater downloaded over https with the Kobo's own `wget` (it has no
+  `curl`), verified SHA-256, unpacked with BusyBox `tar` and installed. The device's OpenSSL 1.0.1 accepts a
+  genuine signed manifest and refuses a copy with one byte changed.
+- **SSH and deploys:** the window opens from the menu and closed itself when the Wi-Fi dropped; `build/push.sh`
+  deploys over it. (An early deploy that overwrote files in place on the FAT partition left some empty; deploys
+  now unpack into a staging folder, verify by SHA-256 and only then rename.)
+- **Tailscale:** a by-hand start at home signed in within seconds. Away, on a phone hotspot, a by-hand start took
+  the home route, wrote the hosts entry and loaded the library over the tunnel, while the access rules kept every
+  other home address unreachable. Home detection by network name was checked on the device, including that a
+  foreign name flips the decision.
+
+Not yet observed: Tailscale starting **automatically** on a device (it is opt-in and was off during the tests),
+the node's state surviving a reboot, a firmware update's effect on the udev rule, other models, and the battery
+cost of any of it. Battery is unmeasured, so this README claims design ("nothing runs"), not numbers.
+
+## The menu: four entries
+
+Each of SSH, Tailscale and Updates is a switch, and every screen reads the same way, top to bottom: the new
+state as a headline ("SSH is ON"), what to do with it (the command to connect, the address, what was updated),
+what the next tap will do, and a two-line summary of everything (both switches, battery, Wi-Fi, home or away).
+Problems are shown in words a reader can act on ("It needs Wi-Fi. Turn Wi-Fi on, then tap SSH again."), never as
+raw log lines.
+
+- **SSH**: on/off. Shows the exact `ssh` command, and when the window closes itself.
+- **Tailscale**: on/off. While it is signing in, a tap shows progress instead of starting or cancelling anything;
+  it gives up by itself after 90 seconds and the next screen says why.
+- **Updates**: checks now. Says "Updated", "Update ready", "Up to date" or "Could not finish the check" with the
+  reason, then lists what is installed. A tap during a running check shows its progress. Checks also run by
+  themselves when Wi-Fi comes on.
+- **KOReader**: starts it.
+
+The screens are NickelMenu `cmd_output` dialogs (under ten seconds), so slow work runs detached and the screen
+reports what it can see within about five seconds. The same text is printed by `stackctl.sh ssh|tailscale|
+updates|status` over SSH.
+
+`stage.sh` also adds the one Nickel setting KOReader needs on firmware 4.17 and later:
+`ExcludeSyncFolders` in `.kobo/Kobo/Kobo eReader.conf`, backed up first and only when missing. Without
+it, Nickel indexes KOReader's hidden folder after a reboot and fills **My Books** with interface
+icons labelled "Unread" (seen on the device above: 312 such "books", none of them real). Pass
+`--sideloaded` to also enable sideloaded mode, so a new device's setup does not insist on an account.
+
+Requires NickelMenu. `device/preflight.sh` (run `sh preflight.sh` over SSH or from the file manager) writes a read-only report
+of what the device offers (kernel, tunnel device, tools, https, space) to `state/preflight.txt`; read
+it over USB. `device/remove.sh` removes the rule, the folder and the menu entry; the udev
+rule's name lives in one place (`device/names.sh`) so install and removal cannot disagree.
+
+## Install
+
+On a computer, with the Kobo mounted over USB:
+
+```sh
+build/stage.sh /path/to/KOBOeReader --source https://example.org/channel/manifest.txt
+```
+
+This copies `device/` to `.adds/kobo-private-stack/`, never overwrites an existing `update.conf`,
+stages the udev rule as `.kobo/KoboRoot.tgz` (unless one is already waiting, which is never replaced),
+and writes the four NickelMenu entries above (SSH, Tailscale, Updates, KOReader). Eject; the Kobo installs the rules and restarts.
+Everything after this first install can be deployed over Wi-Fi (see "Deploying over SSH").
+
+## How an update runs
 
 When the Wi-Fi interface comes up, a udev rule runs `wifi-up.sh` in the background. It waits for an
 address, lets the clock settle, then runs each script in `device/modules.d/`. The first module checks
@@ -67,50 +139,6 @@ losing it means re-staging a new public key over USB. This channel's public key 
 The channel is also **curated, not "latest"**: the manifest names the exact versions tested together
 (for example Ink Away 4.7.0 with the Calibre-Web NG provider added).
 
-## Install
-
-On a computer, with the Kobo mounted over USB:
-
-```sh
-build/stage.sh /path/to/KOBOeReader --source https://example.org/channel/manifest.txt
-```
-
-This copies `device/` to `.adds/kobo-private-stack/`, never overwrites an existing `update.conf`,
-stages the udev rule as `.kobo/KoboRoot.tgz` (unless one is already waiting, which is never replaced),
-and writes the four NickelMenu entries below (SSH, Tailscale, Updates, KOReader). Eject; the Kobo installs the rules and restarts.
-Everything after this first install can be deployed over Wi-Fi (see "Deploying over SSH").
-
-## The menu: four entries
-
-Each of SSH, Tailscale and Updates is a switch, and every screen reads the same way, top to bottom: the new
-state as a headline ("SSH is ON"), what to do with it (the command to connect, the address, what was updated),
-what the next tap will do, and a two-line summary of everything (both switches, battery, Wi-Fi, home or away).
-Problems are shown in words a reader can act on ("It needs Wi-Fi. Turn Wi-Fi on, then tap SSH again."), never as
-raw log lines.
-
-- **SSH**: on/off. Shows the exact `ssh` command, and when the window closes itself.
-- **Tailscale**: on/off. While it is signing in, a tap shows progress instead of starting or cancelling anything;
-  it gives up by itself after 90 seconds and the next screen says why.
-- **Updates**: checks now. Says "Updated", "Update ready", "Up to date" or "Could not finish the check" with the
-  reason, then lists what is installed. A tap during a running check shows its progress. Checks also run by
-  themselves when Wi-Fi comes on.
-- **KOReader**: starts it.
-
-The screens are NickelMenu `cmd_output` dialogs (under ten seconds), so slow work runs detached and the screen
-reports what it can see within about five seconds. The same text is printed by `stackctl.sh ssh|tailscale|
-updates|status` over SSH.
-
-`stage.sh` also adds the one Nickel setting KOReader needs on firmware 4.17 and later:
-`ExcludeSyncFolders` in `.kobo/Kobo/Kobo eReader.conf`, backed up first and only when missing. Without
-it, Nickel indexes KOReader's hidden folder after a reboot and fills **My Books** with interface
-icons labelled "Unread" (seen on the device above: 312 such "books", none of them real). Pass
-`--sideloaded` to also enable sideloaded mode, so a new device's setup does not insist on an account.
-
-Requires NickelMenu. `device/preflight.sh` (run `sh preflight.sh` over SSH or from the file manager) writes a read-only report
-of what the device offers (kernel, tunnel device, tools, https, space) to `state/preflight.txt`; read
-it over USB. `device/remove.sh` removes the rule, the folder and the menu entry; the udev
-rule's name lives in one place (`device/names.sh`) so install and removal cannot disagree.
-
 ## Remote access window (SSH)
 
 So that the device can be maintained without a cable, `sshctl.sh` starts KOReader's own `dropbear` for a limited
@@ -138,10 +166,9 @@ the udev rules or the menu still goes through `stage.sh` (a `KoboRoot.tgz` insta
 
 ## Tailscale on demand (module `60-tailscale`)
 
-> **Status: sandbox-tested only. It has not run on a Kobo.** The device report shows the pieces are
-> there (kernel 4.9 with `CONFIG_TUN=y`, `/dev/net/tun`, no firewall tool needed), but some Kobo
-> models have hung when a tunnel device is created, and this one is unproven. The first start is
-> manual, while charging, on purpose.
+> **Status:** a by-hand start works on a Libra Colour, at home and away (see above). Automatic start is opt-in
+> (`TAILSCALE=1`) and has not yet been observed on a device. Some Kobo models have hung when a tunnel device is
+> created, so do the first start by hand, while charging.
 
 Reaching a library that is not on the public internet from outside the home network. Design rules,
 in order of importance:
@@ -219,13 +246,19 @@ No device and no network: manifests and archives are `file://` URLs.
 
 ## Limits
 
-- One device, one first run so far (see Status).
-- Signature verification is tested in the sandbox with a modern OpenSSL; the first run of it on the
-  Kobo's OpenSSL 1.0.1 is still to be confirmed.
+- One device so far (see "What works, on a real device").
 - A Kobo firmware update may remove the udev rule (the rule lives in the system area). Run
   `build/stage.sh` again after a firmware update; the user-partition files stay.
 - Written against Kobo firmware 4.x (tested design target: Libra Colour, 4.46.x). Firmware 5.x/6.0
   are not covered.
+
+## Related
+
+- [Calibre-Web NG](https://github.com/avikalpa/calibre-web-ng): the library and handwriting-sync server this kit reaches.
+- [kobo-agent-skill](https://github.com/avikalpa/kobo-agent-skill): an agent skill that sets up a Kobo from scratch,
+  this kit included if you want it.
+- [indic-english-dictionary](https://github.com/avikalpa/indic-english-dictionary): an offline English dictionary
+  for Bengali and Hindi readers, installable over the same SSH window.
 
 ## Licence
 
