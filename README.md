@@ -119,7 +119,7 @@ Every rule, the configuration keys, building your own channel and the tests are 
 
 A Kobo installs everything listed unless `update.conf` names the parts it wants, without quotes:
 `COMPONENTS=inkaway tailscale`. The dictionary replaces its own folder in KOReader's `data/dict/` and leaves other
-dictionaries alone. Its delivery has been tested in the sandbox against the live channel, not yet on a device.
+dictionaries alone. It has been delivered to a Libra Colour this way, over the home Wi-Fi, and KOReader's lookup engine reads it there.
 
 ## Limits
 
