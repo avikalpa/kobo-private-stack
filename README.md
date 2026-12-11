@@ -109,6 +109,18 @@ the udev rules or the menu still goes through `stage.sh` (a `KoboRoot.tgz` insta
 Every rule, the configuration keys, building your own channel and the tests are in
 [docs/reference.md](docs/reference.md).
 
+## What the channel carries
+
+| Component | What it is | Fetched on |
+|---|---|---|
+| `inkaway` | Ink Away with the Calibre-Web NG provider | any Wi-Fi |
+| `tailscale` | the vendor's static ARM build, 37 MB | home Wi-Fi only |
+| `indic-english` | the [Indic-English Dictionary](https://github.com/avikalpa/indic-english-dictionary) for KOReader, rebuilt up to twice a day while it is being drafted; 12 MB in December 2026 and growing | home Wi-Fi only |
+
+A Kobo installs everything listed unless `update.conf` names the parts it wants, without quotes:
+`COMPONENTS=inkaway tailscale`. The dictionary replaces its own folder in KOReader's `data/dict/` and leaves other
+dictionaries alone. Its delivery has been tested in the sandbox against the live channel, not yet on a device.
+
 ## Limits
 
 - One device so far (see "What works, on a real device").

@@ -127,6 +127,7 @@ wifi_ssid() {
 # private address range proves nothing: cafes, hotels and friends' routers reuse 192.168.0.x and 192.168.1.x.
 # The address range (HOME_SUBNETS) is then only a fallback for when the name cannot be read.
 # Returns 0 at home, 1 away, 2 unknown (nothing configured).
+# The loop variable is prefixed: the updater calls this while its own $n names the component being installed.
 at_home() {
     ssids=$(kps_conf HOME_SSIDS "")
     subs=$(kps_conf HOME_SUBNETS "")
@@ -134,7 +135,7 @@ at_home() {
         cur=$(wifi_ssid)
         if [ -n "$cur" ]; then
             old_ifs=$IFS; IFS=,
-            for n in $ssids; do IFS=$old_ifs; [ "$n" = "$cur" ] && return 0; IFS=,; done
+            for _kh in $ssids; do IFS=$old_ifs; [ "$_kh" = "$cur" ] && return 0; IFS=,; done
             IFS=$old_ifs
             return 1
         fi

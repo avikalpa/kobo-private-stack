@@ -350,6 +350,12 @@ bash "$HERE/build/make-channel.sh" --name big --version 2 --dest .adds/kobo-priv
 KPS_NOW=1000000 upd
 check "needs_home: HOME_SUBNETS unset counts as not at home" '[ ! -e "$KPS_HOME/ts/bin" ]'
 
+new_world 49; printf 'HOME_SSIDS=Guest Net,Home Net\n' >> "$KPS_HOME/update.conf"; cp "$T/w45/channel/pkg-2.tgz" "$CH/"
+bash "$HERE/build/make-channel.sh" --name big --version 2 --dest .adds/kobo-private-stack --out "$CH" --key "$T/key.pem" --alias ts --needs-home \
+    --external-url "file://$CH/pkg-2.tgz" --external-sha256 "$sum" --external-top pkg_2 >/dev/null
+KPS_SSID="Home Net" KPS_NOW=1000000 upd
+check "needs_home: the network's name does not replace the component's name" '[ "$(cat $KPS_HOME/ts/bin)" = big ] && [ "$(cat $ST/installed/big)" = 2 ] && [ "$(ls $ST/installed | grep -c Home)" = 0 ]'
+
 # 15 the SSH window and the three menu screens (stub dropbear; nothing real is started)
 ssh_world() {
     ts_world "$1"
