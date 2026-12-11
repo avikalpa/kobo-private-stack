@@ -1,0 +1,2 @@
+# a signature is raw bytes; without this, short ones are taken for text and break tools that read diffs
+*.sig binary
