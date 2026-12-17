@@ -1,0 +1,29 @@
+{
+  "pairs": [
+    {
+      "name": "reader",
+      "left": {"type": "local", "root": "/path/to/reading-folder"},
+      "right": {
+        "type": "ssh",
+        "host": "reader",
+        "root": "/path/to/reading-folder",
+        "rename_command": "/path/to/rename-noreplace",
+        "check_open": true
+      },
+      "min_file_age_seconds": 20
+    },
+    {
+      "name": "phone",
+      "left": {"type": "local", "root": "/path/to/reading-folder"},
+      "right": {
+        "type": "ssh",
+        "host": "phone",
+        "root": "/path/to/reading-folder",
+        "rename_command": "/path/to/rename-noreplace",
+        "check_open": true
+      },
+      "left_authoritative": true,
+      "min_file_age_seconds": 20
+    }
+  ]
+}
