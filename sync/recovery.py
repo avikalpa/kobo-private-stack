@@ -57,12 +57,47 @@ def add_book(source, stage, rel, digest, *, confirm_stability=False):
         return expected
 
 
+def copy_orphan_sidecar(source, stage, rel):
+    """Copy a sidecar with no present book, never replacing a destination."""
+    with tempfile.TemporaryFile() as snapshot, tempfile.TemporaryFile() as again, tempfile.TemporaryFile() as clean:
+        source.archive_sidecar(rel,snapshot);snapshot.flush();snapshot.seek(0)
+        source.archive_sidecar(rel,again);again.flush();again.seek(0)
+        expected={}; seen=set();total=0
+        with tarfile.open(fileobj=snapshot,mode='r:*') as src, tarfile.open(fileobj=clean,mode='w') as out:
+            for m in src:
+                name=m.name.removeprefix('./').rstrip('/')
+                parts=PurePosixPath(name).parts
+                if not name or name.startswith('/') or any(p in ('.','..') for p in parts): raise ValueError('unsafe sidecar archive path')
+                if name!=rel and not name.startswith(rel+'/'): raise ValueError('unexpected sidecar archive member')
+                if name in seen or not (m.isdir() or m.isfile()): raise ValueError('unsafe sidecar archive member')
+                if any(ord(c)<32 or c in '<>:"\\|?*' for c in name) or any(p.endswith((' ','.')) for p in parts): raise ValueError('unsupported sidecar filename')
+                seen.add(name);total+=m.size
+                if total>4*1024**3: raise ValueError('sidecar archive too large')
+                m.name=name;m.uid=0;m.gid=0;m.uname='';m.gname='';m.mode=0o700 if m.isdir() else 0o600
+                if m.isdir():out.addfile(m)
+                else:
+                    with src.extractfile(m) as data,tempfile.TemporaryFile() as file:
+                        while chunk:=data.read(1024*1024):file.write(chunk)
+                        file.seek(0);expected[name]=sha_stream(file);file.seek(0);out.addfile(m,file)
+        snapshot.seek(0);again.seek(0)
+        if archive_fingerprints(snapshot)!=archive_fingerprints(again): raise RuntimeError('sidecar changed during backup')
+        clean.seek(0);stage.install_sidecar(rel,clean)
+        return expected
+
+
 def build_stage(source, stage, restore):
     expected={}
+    directories,sidecars=source.list_dirs()
+    for rel in directories: stage.mkdir_dir(rel)
     for rel,digest in sorted(restore.items()):
         is_open=hasattr(source,'is_open') and source.is_open(rel)
         expected.update(add_book(source,stage,rel,digest,confirm_stability=is_open))
+    associated={str(PurePosixPath(rel).with_suffix('.sdr')) for rel in restore}
+    for rel in sidecars:
+        if rel not in associated: expected.update(copy_orphan_sidecar(source,stage,rel))
     if stage.inventory_all()!=expected: raise RuntimeError('recovery staging checksum mismatch')
+    if stage.list_dirs()!=(directories,sidecars): raise RuntimeError('recovery directory mismatch')
+    if source.list_dirs()!=(directories,sidecars): raise RuntimeError('source directories changed during recovery')
     return expected
 
 def restore_root(source, target, restore, identity, stage):

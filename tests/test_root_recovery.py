@@ -18,6 +18,14 @@ class RootRecovery(unittest.TestCase):
         self.assertEqual((self.dst/'deep/a.epub').read_bytes(),b'book')
         self.assertEqual((self.dst/'deep/a.sdr/note.lua').read_bytes(),b'notes')
         self.assertFalse(stage.root.exists())
+    def test_orphan_sidecars_and_empty_directories_survive(self):
+        (self.src/'a.epub').write_bytes(b'book')
+        (self.src/'old.sdr').mkdir();(self.src/'old.sdr/marker.txt').write_bytes(b'notes marker')
+        (self.src/'empty'/'deeper').mkdir(parents=True)
+        target=Local(self.dst);stage=target.recovery_stage()
+        restore_root(Local(self.src),target,{'a.epub':hashlib.sha256(b'book').hexdigest()},self.identity,stage)
+        self.assertEqual((self.dst/'old.sdr/marker.txt').read_bytes(),b'notes marker')
+        self.assertTrue((self.dst/'empty/deeper').is_dir())
     def test_changed_book_does_not_publish_incomplete_root(self):
         (self.src/'a.epub').write_bytes(b'new');target=Local(self.dst);stage=target.recovery_stage()
         with self.assertRaises(ValueError):restore_root(Local(self.src),target,{'a.epub':hashlib.sha256(b'old').hexdigest()},self.identity,stage)

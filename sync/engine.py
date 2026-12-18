@@ -54,6 +54,30 @@ class Local:
     def inventory(self):
         if not self.root.is_dir(): raise ValueError('root unavailable')
         return inventory_local(self.root)
+    def list_dirs(self):
+        regular=[];sidecars=[]
+        for parent,dirs,files in os.walk(self.root,followlinks=False):
+            keep=[]
+            for name in sorted(dirs):
+                p=Path(parent)/name;rel=p.relative_to(self.root).as_posix()
+                if p.is_symlink(): raise ValueError('symlink in reading tree')
+                if name.startswith('.'): continue
+                if name.lower().endswith('.sdr'):
+                    if not safe(rel,allow_sidecar=True): raise ValueError('unsupported sidecar folder')
+                    sidecars.append(rel)
+                else:
+                    if not safe(rel): raise ValueError('unsupported directory name')
+                    regular.append(rel);keep.append(name)
+            dirs[:]=keep
+        return sorted(regular),sorted(sidecars)
+    def mkdir_dir(self,rel):
+        if not safe(rel): raise ValueError('unsafe directory')
+        self.mkdir(rel+'/placeholder')
+    def archive_sidecar(self, rel, out):
+        import tarfile
+        folder=self.path(rel)
+        if folder.is_symlink() or not folder.is_dir(): raise ValueError('sidecar unavailable')
+        with tarfile.open(fileobj=out,mode='w|') as tar:tar.add(folder,arcname=rel,recursive=True)
     def inventory_all(self):
         out={}
         for parent,dirs,files in os.walk(self.root,followlinks=False):
@@ -211,6 +235,31 @@ class Remote:
                 if not safe(rel): raise ValueError('unsupported reading filename: '+rel)
                 result[rel]=digest
         return result
+    def list_dirs(self):
+        script='set -eu; cd '+q(self.root)+'; test -z "$(find . -type l -print -quit)"; find . -type d -print'
+        lines=self.run(script,stdout=subprocess.PIPE,stderr=subprocess.PIPE).stdout.decode('utf-8').splitlines()
+        regular=[];sidecars=[]
+        for line in lines:
+            if line=='.': continue
+            if not line.startswith('./'): raise ValueError('unsupported directory name')
+            rel=line[2:];parts=rel.split('/')
+            if any(x.startswith('.') for x in parts): continue
+            indices=[i for i,x in enumerate(parts) if x.lower().endswith('.sdr')]
+            if indices:
+                if indices[0]!=len(parts)-1: continue
+                if not safe(rel,allow_sidecar=True): raise ValueError('unsupported sidecar folder')
+                sidecars.append(rel)
+            else:
+                if not safe(rel): raise ValueError('unsupported directory name')
+                regular.append(rel)
+        return sorted(regular),sorted(sidecars)
+    def mkdir_dir(self,rel):
+        if not safe(rel): raise ValueError('unsafe directory')
+        self.run('set -eu; '+self.check_parents(rel+'/placeholder'),stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    def archive_sidecar(self, rel, out):
+        path=self.prefix(rel)
+        script='set -eu; cd '+q(self.root)+'; test -d '+q('./'+rel)+'; test ! -L '+q('./'+rel)+'; tar -cf - '+q('./'+rel)
+        self.run(script,stdout=out,stderr=subprocess.PIPE)
     def inventory_all(self):
         script='set -eu; cd '+q(self.root)+'; test -z "$(find . -type l -print -quit)"; find . -type f -exec sha256sum "{}" \\;'
         data=self.run(script,stdout=subprocess.PIPE,stderr=subprocess.PIPE).stdout.decode('utf-8')
