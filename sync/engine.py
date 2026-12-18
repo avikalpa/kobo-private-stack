@@ -17,16 +17,31 @@ def sha(path):
 def sidecar(path): return str(PurePosixPath(path).with_suffix('.sdr'))
 def call(cmd, **kw): return subprocess.run(cmd, check=True, **kw)
 def q(value): return shlex.quote(str(value))
+def walk_error(exc): raise exc
+
 def inventory_local(root):
     out={}
-    for parent, dirs, files in os.walk(root, followlinks=False):
-        dirs[:]=[d for d in dirs if not d.startswith('.') and not d.lower().endswith('.sdr') and not (Path(parent)/d).is_symlink()]
+    for parent, dirs, files in os.walk(root, followlinks=False,onerror=walk_error):
+        keep=[]
+        for d in dirs:
+            if d.startswith('.') or d.lower().endswith('.sdr'): continue
+            if (Path(parent)/d).is_symlink(): raise ValueError('symlink in reading tree')
+            keep.append(d)
+        dirs[:]=keep
         for name in files:
             f=Path(parent)/name; rel=f.relative_to(root).as_posix()
-            if f.suffix.lower() in EXT and f.is_file() and not f.is_symlink():
-                if not safe(rel): raise ValueError('unsupported reading filename: '+rel)
-                out[rel]=sha(f)
+            if f.suffix.lower() not in EXT: continue
+            mode=f.lstat().st_mode
+            if not stat.S_ISREG(mode): raise ValueError('reading file is not regular')
+            if not safe(rel): raise ValueError('unsupported reading filename: '+rel)
+            out[rel]=sha(f)
     return out
+
+def remote_inventory_command(root, *, exclude_sidecars):
+    command='for f do sha256sum "$f" || exit 1; done'
+    exclude=' ! -path "*.sdr/*"' if exclude_sidecars else ''
+    return ('set -eu; cd '+q(root)+'; test -z "$(find . -type l -print -quit)"; '
+            'find . -type f'+exclude+' -exec sh -c '+q(command)+' sh {} +')
 
 class Local:
     def __init__(self, root):
@@ -56,7 +71,7 @@ class Local:
         return inventory_local(self.root)
     def list_dirs(self):
         regular=[];sidecars=[]
-        for parent,dirs,files in os.walk(self.root,followlinks=False):
+        for parent,dirs,files in os.walk(self.root,followlinks=False,onerror=walk_error):
             keep=[]
             for name in sorted(dirs):
                 p=Path(parent)/name;rel=p.relative_to(self.root).as_posix()
@@ -80,7 +95,7 @@ class Local:
         with tarfile.open(fileobj=out,mode='w|') as tar:tar.add(folder,arcname=rel,recursive=True)
     def inventory_all(self):
         out={}
-        for parent,dirs,files in os.walk(self.root,followlinks=False):
+        for parent,dirs,files in os.walk(self.root,followlinks=False,onerror=walk_error):
             for name in dirs+files:
                 if (Path(parent)/name).is_symlink(): raise ValueError('symlink in recovery stage')
             for name in files:
@@ -225,7 +240,7 @@ class Remote:
         if not safe(rel, allow_sidecar=rel.lower().endswith('.sdr')): raise ValueError('unsafe path')
         return self.root.rstrip('/')+'/'+rel
     def inventory(self):
-        script='cd '+q(self.root)+' && find . -type f ! -path "*.sdr/*" -exec sha256sum "{}" \\;'
+        script=remote_inventory_command(self.root,exclude_sidecars=True)
         data=self.run(script,stdout=subprocess.PIPE,stderr=subprocess.PIPE).stdout.decode('utf-8')
         result={}
         for line in data.splitlines():
@@ -261,7 +276,7 @@ class Remote:
         script='set -eu; cd '+q(self.root)+'; test -d '+q('./'+rel)+'; test ! -L '+q('./'+rel)+'; tar -cf - '+q('./'+rel)
         self.run(script,stdout=out,stderr=subprocess.PIPE)
     def inventory_all(self):
-        script='set -eu; cd '+q(self.root)+'; test -z "$(find . -type l -print -quit)"; find . -type f -exec sha256sum "{}" \\;'
+        script=remote_inventory_command(self.root,exclude_sidecars=False)
         data=self.run(script,stdout=subprocess.PIPE,stderr=subprocess.PIPE).stdout.decode('utf-8')
         result={}
         for line in data.splitlines():

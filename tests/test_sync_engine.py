@@ -189,6 +189,19 @@ class SyncEngine(unittest.TestCase):
         self.b.mkdir();(self.b/'new').write_text('do not overwrite')
         with self.assertRaises(RuntimeError):ep.finish_recovery(stage,identity)
         self.assertEqual((self.b/'new').read_text(),'do not overwrite')
+    def test_source_scan_error_cannot_look_like_deletion(self):
+        import os,subprocess
+        self.write(self.a,'a.epub',b'book')
+        fake=self.root/'fake';fake.mkdir();tool=fake/'sha256sum';tool.write_text('#!/bin/sh\nexit 42\n');tool.chmod(0o755)
+        command=engine.remote_inventory_command(str(self.a),exclude_sidecars=True)
+        result=subprocess.run(['sh','-c',command],env={**os.environ,'PATH':str(fake)+':'+os.environ['PATH']},stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        self.assertNotEqual(result.returncode,0)
+    def test_symlinked_book_or_directory_stops_scan(self):
+        outside=self.root/'outside';outside.mkdir();(outside/'a.epub').write_bytes(b'book')
+        (self.a/'linked').symlink_to(outside,target_is_directory=True)
+        with self.assertRaises(ValueError):engine.inventory_local(self.a)
+        (self.a/'linked').unlink();(self.a/'a.epub').symlink_to(outside/'a.epub')
+        with self.assertRaises(ValueError):engine.inventory_local(self.a)
     def test_destination_parent_symlink_is_rejected(self):
         other=self.root/'outside'; other.mkdir(); (self.b/'escape').symlink_to(other, target_is_directory=True)
         self.write(self.a,'escape/new.epub',b'book')
