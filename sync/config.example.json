@@ -2,28 +2,58 @@
   "pairs": [
     {
       "name": "reader",
-      "left": {"type": "local", "root": "/path/to/reading-folder"},
+      "left": {
+        "type": "local",
+        "root": "/path/to/reading-folder",
+        "identity": {
+          "path": "/path/to/.reading-sync-local-id",
+          "token": "replace-with-local-identity"
+        }
+      },
       "right": {
         "type": "ssh",
         "host": "reader",
         "root": "/path/to/reading-folder",
         "rename_command": "/path/to/rename-noreplace",
-        "check_open": true
+        "check_open": true,
+        "identity": {
+          "path": "/path/to/.reading-sync-device-id",
+          "token": "replace-with-device-identity"
+        }
       },
-      "min_file_age_seconds": 20
+      "min_file_age_seconds": 20,
+      "delete_enabled": false,
+      "max_delete_fraction": 0.2,
+      "delete_grace_seconds": 120
     },
     {
       "name": "phone",
-      "left": {"type": "local", "root": "/path/to/reading-folder"},
+      "left": {
+        "type": "local",
+        "root": "/path/to/reading-folder",
+        "identity": {
+          "path": "/path/to/.reading-sync-local-id",
+          "token": "replace-with-local-identity"
+        }
+      },
       "right": {
         "type": "ssh",
         "host": "phone",
         "root": "/path/to/reading-folder",
         "rename_command": "/path/to/rename-noreplace",
-        "check_open": true
+        "check_open": true,
+        "identity": {
+          "path": "/path/to/.reading-sync-device-id",
+          "token": "replace-with-device-identity"
+        },
+        "protect_existing": true
       },
       "left_authoritative": true,
-      "min_file_age_seconds": 20
+      "min_file_age_seconds": 20,
+      "delete_enabled": false,
+      "max_delete_fraction": 0.2,
+      "delete_grace_seconds": 120
     }
-  ]
+  ],
+  "trash_dir": "/path/to/.Trash/reading-sync"
 }
