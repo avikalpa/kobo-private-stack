@@ -426,142 +426,150 @@ def run_with_db(config,db):
         else: raise RuntimeError('unfinished operation requires inspection')
     errors=[]
     for pair in config['pairs']:
-        name=pair['name']; left,right=connect(pair['left']),connect(pair['right'])
-        base=dict(db.execute('select path,digest from base where pair=?',(name,)))
-        ls=left.root_status(pair['left'].get('identity')); rs=right.root_status(pair['right'].get('identity'))
-        if ls=='missing' and rs=='missing':
-            errors.append((name,'root','both roots are missing'));continue
-        if ls=='missing' and pair.get('left_authoritative',False):
-            errors.append((name,'root','follower cannot rebuild the primary root'));continue
-        if ls=='missing' or rs=='missing':
-            from deletions import plan_root_recovery
-            from recovery import build_stage
-            target=left if ls=='missing' else right
-            source=right if ls=='missing' else left
-            target_config=pair['left'] if ls=='missing' else pair['right']
-            survivor=source.inventory()
-            tombstones=db.execute('select path,digest from tombstones where pair=?',(name,)).fetchall()
-            restore,holds=plan_root_recovery(base,survivor,tombstones)
-            if holds:
-                errors.extend((name,*h) for h in holds);continue
-            # Books with the same stem would share a sidecar. Refuse the
-            # ambiguous layout rather than overwrite one book's annotations.
-            stems=[str(PurePosixPath(path).with_suffix('')).casefold() for path in restore]
-            if len(stems)!=len(set(stems)):
-                errors.append((name,'root','ambiguous sidecar names'));continue
-            stage=target.recovery_stage()
-            detail={'kind':'recover-root','target':'left' if ls=='missing' else 'right','stage':str(stage.root)}
-            db.execute('insert into pending values (?,?)',(name,json.dumps(detail)));db.commit()
-            expected=build_stage(source,stage,restore)
-            if source.inventory()!=survivor: raise RuntimeError('source changed during root recovery')
-            detail['expected']=expected
-            db.execute('update pending set detail=? where pair=?',(json.dumps(detail),name));db.commit()
-            target.finish_recovery(stage,target_config['identity'])
-            db.execute('delete from pending');db.commit()
-            print(f'{name}: restored {len(restore)} books into missing root',flush=True)
-        li,ri=left.inventory(),right.inventory()
-        removal_holds=[]; removed=0
-        if pair.get('delete_enabled',False):
-            from deletions import plan_removals
-            from trash import create_archive
-            trash_dir=config.get('trash_dir')
-            if not trash_dir or not Path(trash_dir).is_absolute(): raise ValueError('absolute trash_dir required')
-            for endpoint in (left,right):
-                if isinstance(endpoint,Local) and (Path(trash_dir)==endpoint.root or endpoint.root in Path(trash_dir).parents):
-                    raise ValueError('trash must be outside the synchronized root')
-            removals,removal_holds=plan_removals(base,li,ri,max_fraction=pair.get('max_delete_fraction',0.20))
-            keys={(r.path,r.digest,r.missing_side) for r in removals}
-            for path,digest,side in db.execute('select path,digest,missing_side from deletion_observations where pair=?',(name,)).fetchall():
-                if (path,digest,side) not in keys:
-                    db.execute('delete from deletion_observations where pair=? and path=? and digest=? and missing_side=?',(name,path,digest,side))
-            for removal in removals:
-                now=int(time.time())
-                row=db.execute('select first_seen,count from deletion_observations where pair=? and path=? and digest=? and missing_side=?',
-                               (name,removal.path,removal.digest,removal.missing_side)).fetchone()
-                if row is None:
-                    db.execute('insert into deletion_observations values (?,?,?,?,?,?)',(name,removal.path,removal.digest,removal.missing_side,now,1));db.commit()
-                    removal_holds.append((removal.path,'deletion awaiting confirmation scan'));continue
-                db.execute('update deletion_observations set count=count+1 where pair=? and path=? and digest=? and missing_side=?',
-                           (name,removal.path,removal.digest,removal.missing_side));db.commit()
-                if now-row[0] < pair.get('delete_grace_seconds',120):
-                    removal_holds.append((removal.path,'deletion awaiting confirmation scan'));continue
-                # Recheck both full trees immediately before archiving; transient
-                # scans or a newly reopened root must not be treated as deletion.
-                fresh_l,fresh_r=left.inventory(),right.inventory()
-                fresh,_=plan_removals(base,fresh_l,fresh_r,max_fraction=pair.get('max_delete_fraction',0.20))
-                if removal not in fresh:
-                    removal_holds.append((removal.path,'deletion changed during verification'));continue
-                survivor=left if removal.surviving_side=='left' else right
-                if isinstance(survivor,Remote) and survivor.protect_existing:
-                    removal_holds.append((removal.path,'reader activity cannot be verified; deletion deferred'));continue
-                if isinstance(survivor,Remote) and survivor.is_open(removal.path):
-                    removal_holds.append((removal.path,'book is open; deletion deferred'));continue
-                detail={'kind':'trash','path':removal.path,'digest':removal.digest,'surviving_side':removal.surviving_side,'missing_side':removal.missing_side}
+        name=pair['name']
+        try:
+            left,right=connect(pair['left']),connect(pair['right'])
+            base=dict(db.execute('select path,digest from base where pair=?',(name,)))
+            ls=left.root_status(pair['left'].get('identity')); rs=right.root_status(pair['right'].get('identity'))
+            if ls=='missing' and rs=='missing':
+                errors.append((name,'root','both roots are missing'));continue
+            if ls=='missing' and pair.get('left_authoritative',False):
+                errors.append((name,'root','follower cannot rebuild the primary root'));continue
+            if ls=='missing' or rs=='missing':
+                from deletions import plan_root_recovery
+                from recovery import build_stage
+                target=left if ls=='missing' else right
+                source=right if ls=='missing' else left
+                target_config=pair['left'] if ls=='missing' else pair['right']
+                survivor=source.inventory()
+                tombstones=db.execute('select path,digest from tombstones where pair=?',(name,)).fetchall()
+                restore,holds=plan_root_recovery(base,survivor,tombstones)
+                if holds:
+                    errors.extend((name,*h) for h in holds);continue
+                # Books with the same stem would share a sidecar. Refuse the
+                # ambiguous layout rather than overwrite one book's annotations.
+                stems=[str(PurePosixPath(path).with_suffix('')).casefold() for path in restore]
+                if len(stems)!=len(set(stems)):
+                    errors.append((name,'root','ambiguous sidecar names'));continue
+                stage=target.recovery_stage()
+                detail={'kind':'recover-root','target':'left' if ls=='missing' else 'right','stage':str(stage.root)}
                 db.execute('insert into pending values (?,?)',(name,json.dumps(detail)));db.commit()
-                event=create_archive(survivor,removal.path,removal.digest,trash_dir,pair=name,device=removal.surviving_side)
-                detail['event']=event
+                expected=build_stage(source,stage,restore)
+                if source.inventory()!=survivor: raise RuntimeError('source changed during root recovery')
+                detail['expected']=expected
                 db.execute('update pending set detail=? where pair=?',(json.dumps(detail),name));db.commit()
-                # Archiving can take time. Recheck that the deletion has not
-                # been undone and that the survivor remains the agreed version.
-                again_l,again_r=left.inventory(),right.inventory()
-                again,_=plan_removals(base,again_l,again_r,max_fraction=pair.get('max_delete_fraction',0.20))
-                if removal not in again or (isinstance(survivor,Remote) and survivor.is_open(removal.path)):
-                    db.execute('delete from pending');db.commit()
-                    removal_holds.append((removal.path,'deletion changed while backing up'));continue
-                # Preserve the source as well as its verified archive; a crash or
-                # a late application write cannot silently destroy the only copy.
-                quarantine=survivor.quarantine(removal.path,removal.digest,Path(event).name)
-                with db:
-                    db.execute('insert or replace into tombstones values (?,?,?,?,?,?,?)',
-                               (name,removal.path,removal.digest,removal.missing_side,int(time.time()),event,quarantine))
-                    db.execute('delete from base where pair=? and path=? and digest=?',(name,removal.path,removal.digest))
-                    db.execute('delete from pending')
-                    db.execute('delete from deletion_observations where pair=? and path=? and digest=?',(name,removal.path,removal.digest))
-                removed+=1
-            if removed:
-                base=dict(db.execute('select path,digest from base where pair=?',(name,)))
-                li,ri=left.inventory(),right.inventory()
-        ops,conflicts=plan(base,li,ri,left_authoritative=pair.get('left_authoritative',False))
-        conflicts+=removal_holds
-        applied=0
-        for op in ops:
-            endpoint=left if op.side=='left' else right
-            source=right if op.side=='left' else left
-            if op.kind=='copy' and isinstance(source,Local) and time.time()-source.path(op.src).stat().st_mtime < pair.get('min_file_age_seconds', 0):
-                conflicts.append((op.src, 'new file is still settling'))
-                continue
-            if op.kind=='move' and isinstance(endpoint,Remote) and endpoint.protect_existing:
-                conflicts.append((op.src,'reader activity cannot be verified; move deferred'))
-                continue
-            if endpoint.sidecar_occupied(op.dst):
-                conflicts.append((op.dst, 'destination annotations already exist'))
-                continue
-            if op.kind=='move' and isinstance(endpoint,Remote) and endpoint.is_open(op.src):
-                conflicts.append((op.src, 'book is open; move deferred'))
-                continue
-            db.execute('insert into pending values (?,?)',(name,json.dumps(op.__dict__))); db.commit()
-            try:
+                target.finish_recovery(stage,target_config['identity'])
+                db.execute('delete from pending');db.commit()
+                print(f'{name}: restored {len(restore)} books into missing root',flush=True)
+            li,ri=left.inventory(),right.inventory()
+            removal_holds=[]; removed=0
+            if pair.get('delete_enabled',False):
+                from deletions import plan_removals
+                from trash import create_archive
+                trash_dir=config.get('trash_dir')
+                if not trash_dir or not Path(trash_dir).is_absolute(): raise ValueError('absolute trash_dir required')
+                for endpoint in (left,right):
+                    if isinstance(endpoint,Local) and (Path(trash_dir)==endpoint.root or endpoint.root in Path(trash_dir).parents):
+                        raise ValueError('trash must be outside the synchronized root')
+                removals,removal_holds=plan_removals(base,li,ri,max_fraction=pair.get('max_delete_fraction',0.20))
+                keys={(r.path,r.digest,r.missing_side) for r in removals}
+                for path,digest,side in db.execute('select path,digest,missing_side from deletion_observations where pair=?',(name,)).fetchall():
+                    if (path,digest,side) not in keys:
+                        db.execute('delete from deletion_observations where pair=? and path=? and digest=? and missing_side=?',(name,path,digest,side))
+                for removal in removals:
+                    now=int(time.time())
+                    row=db.execute('select first_seen,count from deletion_observations where pair=? and path=? and digest=? and missing_side=?',
+                                   (name,removal.path,removal.digest,removal.missing_side)).fetchone()
+                    if row is None:
+                        db.execute('insert into deletion_observations values (?,?,?,?,?,?)',(name,removal.path,removal.digest,removal.missing_side,now,1));db.commit()
+                        removal_holds.append((removal.path,'deletion awaiting confirmation scan'));continue
+                    db.execute('update deletion_observations set count=count+1 where pair=? and path=? and digest=? and missing_side=?',
+                               (name,removal.path,removal.digest,removal.missing_side));db.commit()
+                    if now-row[0] < pair.get('delete_grace_seconds',120):
+                        removal_holds.append((removal.path,'deletion awaiting confirmation scan'));continue
+                    # Recheck both full trees immediately before archiving; transient
+                    # scans or a newly reopened root must not be treated as deletion.
+                    fresh_l,fresh_r=left.inventory(),right.inventory()
+                    fresh,_=plan_removals(base,fresh_l,fresh_r,max_fraction=pair.get('max_delete_fraction',0.20))
+                    if removal not in fresh:
+                        removal_holds.append((removal.path,'deletion changed during verification'));continue
+                    survivor=left if removal.surviving_side=='left' else right
+                    if isinstance(survivor,Remote) and survivor.protect_existing:
+                        removal_holds.append((removal.path,'reader activity cannot be verified; deletion deferred'));continue
+                    if isinstance(survivor,Remote) and survivor.is_open(removal.path):
+                        removal_holds.append((removal.path,'book is open; deletion deferred'));continue
+                    detail={'kind':'trash','path':removal.path,'digest':removal.digest,'surviving_side':removal.surviving_side,'missing_side':removal.missing_side}
+                    db.execute('insert into pending values (?,?)',(name,json.dumps(detail)));db.commit()
+                    event=create_archive(survivor,removal.path,removal.digest,trash_dir,pair=name,device=removal.surviving_side)
+                    detail['event']=event
+                    db.execute('update pending set detail=? where pair=?',(json.dumps(detail),name));db.commit()
+                    # Archiving can take time. Recheck that the deletion has not
+                    # been undone and that the survivor remains the agreed version.
+                    again_l,again_r=left.inventory(),right.inventory()
+                    again,_=plan_removals(base,again_l,again_r,max_fraction=pair.get('max_delete_fraction',0.20))
+                    if removal not in again or (isinstance(survivor,Remote) and survivor.is_open(removal.path)):
+                        db.execute('delete from pending');db.commit()
+                        removal_holds.append((removal.path,'deletion changed while backing up'));continue
+                    # Preserve the source as well as its verified archive; a crash or
+                    # a late application write cannot silently destroy the only copy.
+                    quarantine=survivor.quarantine(removal.path,removal.digest,Path(event).name)
+                    with db:
+                        db.execute('insert or replace into tombstones values (?,?,?,?,?,?,?)',
+                                   (name,removal.path,removal.digest,removal.missing_side,int(time.time()),event,quarantine))
+                        db.execute('delete from base where pair=? and path=? and digest=?',(name,removal.path,removal.digest))
+                        db.execute('delete from pending')
+                        db.execute('delete from deletion_observations where pair=? and path=? and digest=?',(name,removal.path,removal.digest))
+                    removed+=1
+                if removed:
+                    base=dict(db.execute('select path,digest from base where pair=?',(name,)))
+                    li,ri=left.inventory(),right.inventory()
+            ops,conflicts=plan(base,li,ri,left_authoritative=pair.get('left_authoritative',False))
+            conflicts+=removal_holds
+            applied=0
+            for op in ops:
                 endpoint=left if op.side=='left' else right
-                if op.kind=='move': endpoint.move(op.src,op.dst,op.digest)
-                else:
-                    source=right if op.side=='left' else left
-                    with source_stream(source,op.src) as stream: endpoint.put(op.dst,op.digest,stream)
-                db.execute('delete from pending'); db.commit(); applied+=1
-            except Exception:
-                # Retain the intent: a remote failure can occur after the remote
-                # rename succeeded, so automated retry could make matters worse.
-                raise
-        li,ri=left.inventory(),right.inventory()
-        # Advance only identities confirmed to have converged at one identical path.
-        for path,digest in sorted(li.items()):
-            if ri.get(path)!=digest or list(li.values()).count(digest)!=1 or list(ri.values()).count(digest)!=1: continue
-            db.execute('delete from base where pair=? and digest=?',(name,digest))
-            db.execute('insert or replace into base values (?,?,?)',(name,path,digest))
-            # A deliberate re-addition is an undo once both copies agree.
-            db.execute('delete from tombstones where pair=? and path=? and digest=?',(name,path,digest))
-        db.commit()
-        print(f'{name}: {applied} applied, {removed} safely removed, {len(conflicts)} held',flush=True)
-        errors += [(name,*c) for c in conflicts]
+                source=right if op.side=='left' else left
+                if op.kind=='copy' and isinstance(source,Local) and time.time()-source.path(op.src).stat().st_mtime < pair.get('min_file_age_seconds', 0):
+                    conflicts.append((op.src, 'new file is still settling'))
+                    continue
+                if op.kind=='move' and isinstance(endpoint,Remote) and endpoint.protect_existing:
+                    conflicts.append((op.src,'reader activity cannot be verified; move deferred'))
+                    continue
+                if endpoint.sidecar_occupied(op.dst):
+                    conflicts.append((op.dst, 'destination annotations already exist'))
+                    continue
+                if op.kind=='move' and isinstance(endpoint,Remote) and endpoint.is_open(op.src):
+                    conflicts.append((op.src, 'book is open; move deferred'))
+                    continue
+                db.execute('insert into pending values (?,?)',(name,json.dumps(op.__dict__))); db.commit()
+                try:
+                    endpoint=left if op.side=='left' else right
+                    if op.kind=='move': endpoint.move(op.src,op.dst,op.digest)
+                    else:
+                        source=right if op.side=='left' else left
+                        with source_stream(source,op.src) as stream: endpoint.put(op.dst,op.digest,stream)
+                    db.execute('delete from pending'); db.commit(); applied+=1
+                except Exception:
+                    # Retain the intent: a remote failure can occur after the remote
+                    # rename succeeded, so automated retry could make matters worse.
+                    raise
+            li,ri=left.inventory(),right.inventory()
+            # Advance only identities confirmed to have converged at one identical path.
+            for path,digest in sorted(li.items()):
+                if ri.get(path)!=digest or list(li.values()).count(digest)!=1 or list(ri.values()).count(digest)!=1: continue
+                db.execute('delete from base where pair=? and digest=?',(name,digest))
+                db.execute('insert or replace into base values (?,?,?)',(name,path,digest))
+                # A deliberate re-addition is an undo once both copies agree.
+                db.execute('delete from tombstones where pair=? and path=? and digest=?',(name,path,digest))
+            db.commit()
+            print(f'{name}: {applied} applied, {removed} safely removed, {len(conflicts)} held',flush=True)
+            errors += [(name,*c) for c in conflicts]
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ConnectionError) as exc:
+            # An uncertain write must stop all later work. A disconnected peer
+            # before a write must not prevent an independent pair syncing.
+            if db.execute('select count(*) from pending').fetchone()[0]: raise
+            errors.append((name,'unavailable',str(exc)))
+            print(f'{name}: unavailable; other pairs can continue',file=sys.stderr,flush=True)
     for error in errors: print('held:',*error,file=sys.stderr)
     return 1 if errors else 0
 

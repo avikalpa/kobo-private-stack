@@ -46,6 +46,19 @@ class SyncEngine(unittest.TestCase):
         self.assertEqual(row[0],'1.epub')
         with tarfile.open(Path(row[1])/'snapshot.tar') as t:self.assertEqual(t.extractfile('1.sdr/note.lua').read(),b'notes on reader')
         self.assertEqual((Path(row[2])/'sidecar/note.lua').read_bytes(),b'notes on reader')
+    def test_offline_reader_does_not_block_phone_copy(self):
+        import subprocess
+        from unittest.mock import patch
+        self.write(self.a,'new.epub',b'book')
+        pair=self.cfg['pairs'][0]
+        self.cfg['pairs']=[{'name':'offline','left':pair['left'],'right':{'type':'ssh','host':'unavailable','root':'/tmp/unused','rename_command':'unused'}},
+                           {'name':'phone','left':pair['left'],'right':pair['right'],'left_authoritative':True}]
+        original=engine.connect
+        def select(config):
+            if config['type']=='ssh':raise subprocess.CalledProcessError(255,['ssh'])
+            return original(config)
+        with patch('engine.connect',side_effect=select):self.assertEqual(engine.run(self.cfg,self.db),1)
+        self.assertEqual((self.b/'new.epub').read_bytes(),b'book')
     def test_three_device_deletion_keeps_distinct_reader_notes(self):
         import tarfile
         phone=self.root/'phone';phone.mkdir()
