@@ -515,11 +515,11 @@ def run_with_db(config,db):
             if op.kind=='copy' and isinstance(source,Local) and time.time()-source.path(op.src).stat().st_mtime < pair.get('min_file_age_seconds', 0):
                 conflicts.append((op.src, 'new file is still settling'))
                 continue
-            if endpoint.sidecar_occupied(op.dst):
-                conflicts.append((op.dst, 'destination annotations already exist'))
-                continue
             if op.kind=='move' and isinstance(endpoint,Remote) and endpoint.protect_existing:
                 conflicts.append((op.src,'reader activity cannot be verified; move deferred'))
+                continue
+            if endpoint.sidecar_occupied(op.dst):
+                conflicts.append((op.dst, 'destination annotations already exist'))
                 continue
             if op.kind=='move' and isinstance(endpoint,Remote) and endpoint.is_open(op.src):
                 conflicts.append((op.src, 'book is open; move deferred'))
